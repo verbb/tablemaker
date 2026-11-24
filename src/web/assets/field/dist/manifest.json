@@ -1,95 +1,113 @@
 {
+  "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js": {
+    "file": "assets/markdown-CwhZ-czn.js",
+    "name": "markdown",
+    "src": "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-DK3Fl9T5.js"
+    ]
+  },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/dialog/pk-dialog.js": {
-    "file": "assets/pk-dialog-SqjhWELG.js",
+    "file": "assets/pk-dialog-BzJsI-WT.js",
     "name": "pk-dialog",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/dialog/pk-dialog.js",
     "isDynamicEntry": true,
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js",
       "_directive-C0vuPHAp.js",
-      "_animate-with-class-CjTZI0NU-D89nfXSr.js"
+      "_icons-k1pvx6yX-HPOcLa_V.js",
+      "_animate-with-class-CjTZI0NU-lDlSEpEV.js"
     ]
   },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js": {
-    "file": "assets/pk-field-47f3YDeW.js",
+    "file": "assets/pk-field-DkKEWHhw.js",
     "name": "pk-field",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js",
     "isDynamicEntry": true,
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js",
       "_directive-C0vuPHAp.js",
-      "_has-slot-DJv86HKx-Bi3pfuDS.js",
-      "_unsafe-html-CM-SjOwA.js"
+      "_icons-k1pvx6yX-HPOcLa_V.js",
+      "_directive-helpers-g5RaBlVz.js",
+      "_unsafe-html-DTPPOuAU.js",
+      "_preload-helper-CRzLMJPS.js"
+    ],
+    "dynamicImports": [
+      "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js"
     ]
   },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/input/pk-input.js": {
-    "file": "assets/pk-input-D-4HMGsX.js",
+    "file": "assets/pk-input-BevvkoU8.js",
     "name": "pk-input",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/input/pk-input.js",
     "isDynamicEntry": true,
     "imports": [
-      "_pk-input-CTw4ktd--BE0lXfoM.js"
+      "_pk-input-OJU_0hYY-CiZoRVjK.js"
     ]
   },
-  "_animate-with-class-CjTZI0NU-D89nfXSr.js": {
-    "file": "assets/animate-with-class-CjTZI0NU-D89nfXSr.js",
+  "_animate-with-class-CjTZI0NU-lDlSEpEV.js": {
+    "file": "assets/animate-with-class-CjTZI0NU-lDlSEpEV.js",
     "name": "animate-with-class-CjTZI0NU",
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js",
-      "_directive-C0vuPHAp.js"
+      "_directive-C0vuPHAp.js",
+      "_icons-k1pvx6yX-HPOcLa_V.js"
     ]
   },
   "_directive-C0vuPHAp.js": {
     "file": "assets/directive-C0vuPHAp.js",
     "name": "directive"
   },
-  "_has-slot-DJv86HKx-Bi3pfuDS.js": {
-    "file": "assets/has-slot-DJv86HKx-Bi3pfuDS.js",
-    "name": "has-slot-DJv86HKx",
+  "_directive-helpers-g5RaBlVz.js": {
+    "file": "assets/directive-helpers-g5RaBlVz.js",
+    "name": "directive-helpers",
     "imports": [
       "_directive-C0vuPHAp.js"
     ]
   },
-  "_icons-k1pvx6yX-BH8atgfo.js": {
-    "file": "assets/icons-k1pvx6yX-BH8atgfo.js",
+  "_icons-k1pvx6yX-HPOcLa_V.js": {
+    "file": "assets/icons-k1pvx6yX-HPOcLa_V.js",
     "name": "icons-k1pvx6yX",
     "imports": [
+      "_rolldown-runtime-DK3Fl9T5.js",
       "_directive-C0vuPHAp.js"
     ]
   },
-  "_pk-input-CTw4ktd--BE0lXfoM.js": {
-    "file": "assets/pk-input-CTw4ktd--BE0lXfoM.js",
-    "name": "pk-input-CTw4ktd-",
+  "_pk-input-OJU_0hYY-CiZoRVjK.js": {
+    "file": "assets/pk-input-OJU_0hYY-CiZoRVjK.js",
+    "name": "pk-input-OJU_0hYY",
     "imports": [
       "_directive-C0vuPHAp.js",
-      "_has-slot-DJv86HKx-Bi3pfuDS.js"
+      "_directive-helpers-g5RaBlVz.js"
     ]
   },
   "_preload-helper-CRzLMJPS.js": {
     "file": "assets/preload-helper-CRzLMJPS.js",
     "name": "preload-helper"
   },
+  "_rolldown-runtime-DK3Fl9T5.js": {
+    "file": "assets/rolldown-runtime-DK3Fl9T5.js",
+    "name": "rolldown-runtime"
+  },
   "_shared-3S4XvNhP.js": {
     "file": "assets/shared-3S4XvNhP.js",
     "name": "shared"
   },
-  "_tablemakerPkComponents-S1ejNZib.js": {
-    "file": "assets/tablemakerPkComponents-S1ejNZib.js",
+  "_tablemakerPkComponents-qIPFZeSr.js": {
+    "file": "assets/tablemakerPkComponents-qIPFZeSr.js",
     "name": "tablemakerPkComponents",
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js",
       "_directive-C0vuPHAp.js",
-      "_pk-input-CTw4ktd--BE0lXfoM.js",
-      "_animate-with-class-CjTZI0NU-D89nfXSr.js",
-      "_has-slot-DJv86HKx-Bi3pfuDS.js",
-      "_unsafe-html-CM-SjOwA.js"
+      "_pk-input-OJU_0hYY-CiZoRVjK.js",
+      "_icons-k1pvx6yX-HPOcLa_V.js",
+      "_animate-with-class-CjTZI0NU-lDlSEpEV.js",
+      "_directive-helpers-g5RaBlVz.js",
+      "_unsafe-html-DTPPOuAU.js"
     ]
   },
-  "_unsafe-html-CM-SjOwA.js": {
-    "file": "assets/unsafe-html-CM-SjOwA.js",
+  "_unsafe-html-DTPPOuAU.js": {
+    "file": "assets/unsafe-html-DTPPOuAU.js",
     "name": "unsafe-html",
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js"
+      "_icons-k1pvx6yX-HPOcLa_V.js"
     ]
   },
   "field/src/js/input/ColumnsSchemaDialog.ts": {
@@ -111,27 +129,27 @@
     ]
   },
   "field/src/js/plugin-kit-register.ts": {
-    "file": "assets/pluginKit-BQqI_6Fh.js",
+    "file": "assets/pluginKit-CgKpV2n7.js",
     "name": "pluginKit",
     "src": "field/src/js/plugin-kit-register.ts",
     "isEntry": true,
     "imports": [
-      "_icons-k1pvx6yX-BH8atgfo.js",
       "_directive-C0vuPHAp.js",
-      "_tablemakerPkComponents-S1ejNZib.js",
-      "_animate-with-class-CjTZI0NU-D89nfXSr.js"
+      "_tablemakerPkComponents-qIPFZeSr.js",
+      "_icons-k1pvx6yX-HPOcLa_V.js",
+      "_animate-with-class-CjTZI0NU-lDlSEpEV.js"
     ],
     "css": [
-      "assets/pluginKit-Cvzm7hAh.css"
+      "assets/pluginKit-CkJ7A1HB.css"
     ]
   },
   "field/src/js/tablemaker.ts": {
-    "file": "assets/tablemaker-B1R339Gs.js",
+    "file": "assets/tablemaker-BtUSqVsJ.js",
     "name": "tablemaker",
     "src": "field/src/js/tablemaker.ts",
     "isEntry": true,
     "imports": [
-      "_tablemakerPkComponents-S1ejNZib.js",
+      "_tablemakerPkComponents-qIPFZeSr.js",
       "_preload-helper-CRzLMJPS.js",
       "_shared-3S4XvNhP.js"
     ],
