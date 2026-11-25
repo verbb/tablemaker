@@ -1,6 +1,7 @@
 <?php
 namespace verbb\tablemaker\helpers;
 
+use verbb\tablemaker\fields\TableMakerField;
 use verbb\tablemaker\models\TableMakerData;
 
 use Craft;
@@ -896,11 +897,16 @@ class TableValue
     private static function _resolveRichTextLinkRefs(string $html, ?int $defaultSiteId): string
     {
         $resolved = [];
+        $refHandles = array_map(fn(string $refHandle) => preg_quote($refHandle, '/'), array_keys(TableMakerField::richTextLinkElementTypes()));
+
+        if ($refHandles === []) {
+            return $html;
+        }
 
         // Purification has normalized attribute quotes. Match anchor attributes
         // only, leaving reference-like text in prose and code samples untouched.
         return preg_replace_callback(
-            '/(<a\b[^>]*?\shref=")([^"?#{}]*)(\?[^"#{}]*)?(#[^"#{}]*)?(?:#|%23)(entry|category|asset):(\d+)(?:@(\d+))?(?::url)?"/',
+            '/(<a\b[^>]*?\shref=")([^"?#{}]*)(\?[^"#{}]*)?(#[^"#{}]*)?(?:#|%23)(' . implode('|', $refHandles) . '):(\d+)(?:@(\d+))?(?::url)?"/',
             function(array $matches) use ($defaultSiteId, &$resolved): string {
                 [, $prefix, $url, $query, $fragment, $type, $id, $siteId] = array_pad($matches, 8, '');
                 $ref = '{' . $type . ':' . $id . ($siteId !== '' ? '@' . $siteId : '') . ':url}';

@@ -14,11 +14,13 @@ use craft\base\Field;
 use craft\elements\Asset;
 use craft\elements\Category;
 use craft\elements\Entry;
+use craft\events\RegisterComponentTypesEvent;
 use craft\gql\GqlEntityRegistry;
 use craft\helpers\Json;
 use craft\models\Section;
 use craft\services\ElementSources;
 
+use yii\base\Event;
 use yii\db\Schema;
 
 use GraphQL\Type\Definition\InputObjectType;
@@ -38,6 +40,11 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     public const RICH_TEXT_EDITING_MODE_MODAL = 'modal';
     public const RICH_TEXT_EDITING_MODE_INLINE = 'inline';
     public const RICH_TEXT_TOOLBAR_DEFAULT = ['bold', 'italic', 'link', 'bulletedList', 'numberedList'];
+
+    /**
+     * @event RegisterComponentTypesEvent The event that is triggered when registering the element types rich-text cells can link to.
+     */
+    public const EVENT_REGISTER_RICH_TEXT_LINK_TYPES = 'registerRichTextLinkTypes';
 
     private const MIN_CKEDITOR_VERSION = '5.0.0';
     private const REJECTED_ERRORS_KEY = '__tableMakerErrors';
@@ -266,11 +273,45 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     /** Craft element types that can be selected from CKEditor's link UI. */
     public static function allRichTextLinkTypeOptions(): array
     {
-        return [
-            'entry' => Entry::pluralDisplayName(),
-            'category' => Category::pluralDisplayName(),
-            'asset' => Asset::pluralDisplayName(),
-        ];
+        $options = [];
+
+        foreach (self::richTextLinkElementTypes() as $refHandle => $elementType) {
+            $options[$refHandle] = $elementType::pluralDisplayName();
+        }
+
+        return $options;
+    }
+
+    /**
+     * Element types rich-text cells can link to, keyed by reference handle.
+     *
+     * @return array<string, class-string<ElementInterface>>
+     */
+    public static function richTextLinkElementTypes(): array
+    {
+        $event = new RegisterComponentTypesEvent([
+            'types' => [Entry::class, Category::class, Asset::class],
+        ]);
+
+        Event::trigger(self::class, self::EVENT_REGISTER_RICH_TEXT_LINK_TYPES, $event);
+
+        $types = [];
+
+        foreach ($event->types as $elementType) {
+            if (!is_string($elementType) || !is_subclass_of($elementType, ElementInterface::class)) {
+                continue;
+            }
+
+            // CraftLink saves `#refHandle:id` fragments that are resolved through
+            // Craft reference tags, so types without a usable handle can't link.
+            $refHandle = $elementType::refHandle();
+
+            if ($refHandle !== null && preg_match('/^\w+$/', $refHandle)) {
+                $types[$refHandle] ??= $elementType;
+            }
+        }
+
+        return $types;
     }
 
     // Properties
@@ -935,8 +976,9 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
      */
     private function _richTextLinkOptions(?ElementInterface $element): array
     {
+        $elementTypes = self::richTextLinkElementTypes();
         $setting = self::normalizeRichTextLinkTypesSetting($this->richTextLinkTypes);
-        $enabled = $setting === '*' ? array_keys(self::allRichTextLinkTypeOptions()) : $setting;
+        $enabled = $setting === '*' ? array_keys($elementTypes) : $setting;
         $options = [];
 
         if (in_array('entry', $enabled, true)) {
@@ -1001,7 +1043,51 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             }
         }
 
+        foreach ($elementTypes as $refHandle => $elementType) {
+            if (in_array($refHandle, ['entry', 'category', 'asset'], true) || !in_array($refHandle, $enabled, true)) {
+                continue;
+            }
+
+            $sources = $this->_registeredElementSources($elementType);
+
+            if ($sources === []) {
+                continue;
+            }
+
+            $option = [
+                'label' => $elementType::displayName(),
+                'elementType' => $elementType,
+                'refHandle' => $refHandle,
+                'sources' => $sources,
+            ];
+
+            if ($elementType::hasUris()) {
+                $option['criteria'] = ['uri' => ':notempty:'];
+            }
+
+            $options[] = $option;
+        }
+
         return $options;
+    }
+
+    /**
+     * Element types decide which modal sources the current user can see, so
+     * registered link types offer each of them.
+     *
+     * @param class-string<ElementInterface> $elementType
+     */
+    private function _registeredElementSources(string $elementType): array
+    {
+        $sources = [];
+
+        foreach (Craft::$app->getElementSources()->getSources($elementType, ElementSources::CONTEXT_MODAL) as $source) {
+            if (($source['type'] ?? null) !== ElementSources::TYPE_HEADING && isset($source['key'])) {
+                $sources[] = $source['key'];
+            }
+        }
+
+        return array_values(array_unique($sources));
     }
 
     private function _richTextEntrySources(?ElementInterface $element): array

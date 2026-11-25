@@ -23,6 +23,14 @@
         ]
     },
     {
+        "title": "Developers",
+        "collapsable": false,
+        "children": [
+            "developers/events",
+            "developers/custom-link-types"
+        ]
+    },
+    {
         "title": "GraphQL",
         "collapsable": false,
         "children": [

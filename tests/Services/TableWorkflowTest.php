@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use craft\elements\Entry;
+use craft\events\RegisterComponentTypesEvent;
 use craft\fieldlayoutelements\CustomField;
 use craft\helpers\Html;
 use craft\helpers\UrlHelper;
@@ -12,8 +13,11 @@ use craft\models\FieldLayoutTab;
 use craft\models\GqlSchema;
 use craft\models\Section;
 use craft\models\Section_SiteSettings;
+use craft\services\Elements;
 use Tests\Support\AdminUser;
+use Tests\Support\LinkTestEntry;
 use verbb\tablemaker\fields\TableMakerField;
+use yii\base\Event;
 
 beforeEach(function() {
     AdminUser::login();
@@ -196,6 +200,47 @@ it('keeps ordinary links and falls back to saved URLs for missing CraftLink elem
         'href="https://example.test/file.pdf"',
         '<code>href="https://example.test/sample#entry:123"</code>',
     )->not->toContain('#entry:999999999', '#category:', '%23asset:');
+});
+
+it('offers and resolves links to registered element types', function() {
+    $register = fn(RegisterComponentTypesEvent $event) => $event->types[] = LinkTestEntry::class;
+    Event::on(Elements::class, Elements::EVENT_REGISTER_ELEMENT_TYPES, $register);
+    Event::on(TableMakerField::class, TableMakerField::EVENT_REGISTER_RICH_TEXT_LINK_TYPES, $register);
+
+    try {
+        $siteId = $this->entry->siteId;
+        $settings = $this->section->getSiteSettings();
+        $settings[$siteId]->hasUrls = true;
+        $settings[$siteId]->uriFormat = 'news/{slug}';
+        $this->section->setSiteSettings($settings);
+        expect(Craft::$app->getEntries()->saveSection($this->section))->toBeTrue();
+        expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+        expect(TableMakerField::allRichTextLinkTypeOptions())->toHaveKey('tablemakerLinkTest')
+            ->and(TableMakerField::normalizeRichTextLinkTypesSetting(['tablemakerLinkTest', 'unsupported']))->toBe(['tablemakerLinkTest']);
+
+        $linkOptions = (new ReflectionMethod(TableMakerField::class, '_richTextLinkOptions'))->invoke($this->tableField, $this->entry);
+        $option = array_values(array_filter($linkOptions, fn(array $option) => $option['refHandle'] === 'tablemakerLinkTest'))[0] ?? null;
+        expect($option)->not->toBeNull()
+            ->and($option['elementType'])->toBe(LinkTestEntry::class)
+            ->and($option['sources'])->not->toBeEmpty()
+            ->and($option['criteria'])->toBe(['uri' => ':notempty:']);
+
+        $value = $this->tableField->normalizeValue([
+            'columns' => [['heading' => 'Reference', 'type' => 'richtext']],
+            'rows' => [['<p><a href="' . Html::encode($this->entry->getUrl()) . '#tablemakerLinkTest:' . $this->entry->id . '">Read more</a></p>']],
+        ], $this->entry);
+
+        $this->entry->slug = 'registered-link';
+        expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+        expect((string)$value->getTable())->toContain('href="' . Html::encode($this->entry->getUrl()) . '"')
+            ->not->toContain('#tablemakerLinkTest:');
+    } finally {
+        Event::off(Elements::class, Elements::EVENT_REGISTER_ELEMENT_TYPES, $register);
+        Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_RICH_TEXT_LINK_TYPES, $register);
+    }
+
+    expect(TableMakerField::allRichTextLinkTypeOptions())->not->toHaveKey('tablemakerLinkTest');
 });
 
 it('rejects invalid numbers without replacing saved table content', function(string $number) {
