@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.2.0 - 2026-11-29
 
 ### Added
 - Added the `registerRichTextLinkTypes` event, so modules and plugins can add their own element types to rich-text cell links ([#85](https://github.com/verbb/tablemaker/issues/85)).
