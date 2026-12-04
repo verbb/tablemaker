@@ -43,7 +43,7 @@ Loop through `columns` and `rows` when different column types require different 
                         {% elseif column.type == 'multiline' and cell %}
                             <td>{{ cell | nl2br }}</td>
                         {% elseif column.type == 'richtext' and cell %}
-                            {# Table Maker sanitises rich-text cells when the value is normalised. #}
+                            {# Table Maker sanitises rich-text cells and outputs element links with their current URLs. #}
                             <td>{{ cell | raw }}</td>
                         {% elseif column.type in ['checkbox', 'lightswitch'] %}
                             <td>{{ cell ? 'Yes' : 'No' }}</td>

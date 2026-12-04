@@ -3,7 +3,6 @@ namespace verbb\tablemaker\fields;
 
 use verbb\tablemaker\helpers\Plugin;
 use verbb\tablemaker\helpers\TableValue;
-use verbb\tablemaker\models\DualAccessMap;
 use verbb\tablemaker\models\RejectedTableData;
 use verbb\tablemaker\models\TableMakerData;
 
@@ -590,10 +589,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         }
 
         // Keep type-specific cleanup without changing multiline whitespace or option IDs.
-        $data->rows = new DualAccessMap(array_map(
-            static fn(array $row) => new DualAccessMap($row),
-            $rows,
-        ));
+        $data['rows'] = $rows;
         $element->setFieldValue($this->handle, $data);
     }
 
@@ -653,7 +649,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                         'resolve' => static function($source) {
                             $data = TableValue::normalize($source, false);
 
-                            return TableValue::rowsForGql($data->columnsArray(), $data->rowsArray());
+                            // Read cells through each row so rich-text links output current URLs.
+                            $rows = array_map(static fn($row) => iterator_to_array($row), iterator_to_array($data->rows));
+
+                            return TableValue::rowsForGql($data->columnsArray(), $rows);
                         },
                     ],
                     'columns' => [

@@ -62,15 +62,14 @@ class DualAccessMap implements ArrayAccess, IteratorAggregate, Countable, JsonSe
 
     public function &offsetGet(mixed $offset): mixed
     {
-        $key = $this->_isPositional($offset)
-            ? ($this->order[(int)$offset] ?? null)
-            : (is_string($offset) ? $offset : null);
+        $key = $this->keyForOffset($offset);
 
         if ($key !== null && array_key_exists($key, $this->items)) {
             return $this->items[$key];
         }
 
         $missing = null;
+
         return $missing;
     }
 
@@ -82,6 +81,7 @@ class DualAccessMap implements ArrayAccess, IteratorAggregate, Countable, JsonSe
             while (array_key_exists('item' . $index, $this->items)) {
                 $index++;
             }
+
             $offset = 'item' . $index;
         }
 
@@ -135,6 +135,20 @@ class DualAccessMap implements ArrayAccess, IteratorAggregate, Countable, JsonSe
     public function count(): int
     {
         return count($this->order);
+    }
+
+
+    // Protected Methods
+    // =========================================================================
+
+    /** Named key for a named or positional offset, or null when it can't name an entry. */
+    protected function keyForOffset(mixed $offset): ?string
+    {
+        if ($this->_isPositional($offset)) {
+            return $this->order[(int)$offset] ?? null;
+        }
+
+        return is_string($offset) ? $offset : null;
     }
 
 

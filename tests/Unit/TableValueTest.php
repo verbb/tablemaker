@@ -552,8 +552,10 @@ describe('Table Maker Craft lifecycle', function() {
             'rows' => [['<p><a href="https://example.test#entry:123@42">Entry</a></p>']],
         ], $owner);
 
+        // Stored content keeps the marker; reading a missing element falls back to its saved URL.
         expect($value->siteId)->toBe(42)
-            ->and($value->rows['row0']['col0'])->toContain('#entry:123@42');
+            ->and($value->rowsArray()['row0']['col0'])->toContain('#entry:123@42')
+            ->and($value->rows['row0']['col0'])->toBe('<p><a href="https://example.test">Entry</a></p>');
     });
 
     it('requires CKEditor 5 for rich text editing', function() {

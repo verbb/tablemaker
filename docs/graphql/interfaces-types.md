@@ -29,7 +29,7 @@ The table’s columns in their saved order.
 
 **Type:** `[[String]]`
 
-The table’s rows, each a list of cell values in the same order as `columns`. Rich text cells contain sanitised HTML.
+The table’s rows, each a list of cell values in the same order as `columns`. Rich text cells contain sanitised HTML, with element links using their current URLs.
 :::
 
 ::: reference

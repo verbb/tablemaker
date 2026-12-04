@@ -878,9 +878,6 @@ class TableValue
 
         if ($type === 'richtext') {
             $html = self::sanitizeRichText($string);
-
-            // CraftLink's URL fragments are not ref tags. Convert them only for
-            // output so saved cells keep their stable IDs after URI changes.
             $html = self::_resolveRichTextLinkRefs($html, $siteId);
             $html = Craft::$app->getElements()->parseRefs($html, $siteId);
 
@@ -894,6 +891,26 @@ class TableValue
         return Html::encode($string);
     }
 
+    /**
+     * Replace CraftLink element-link markers in a sanitised rich-text cell with
+     * the elements' current URLs, for output that doesn't go through `table()`.
+     */
+    public static function resolveRichTextLinks(string $html, ?int $siteId = null): string
+    {
+        if (!str_contains($html, '#') && !str_contains($html, '%23')) {
+            return $html;
+        }
+
+        $resolved = self::_resolveRichTextLinkRefs($html, $siteId);
+
+        // Element URLs are dynamic content, so apply the rich-text policy again.
+        return $resolved === $html ? $html : self::sanitizeRichText($resolved);
+    }
+
+    /**
+     * CraftLink's URL fragments are not ref tags. Convert them only for output
+     * so saved cells keep their stable IDs after URI changes.
+     */
     private static function _resolveRichTextLinkRefs(string $html, ?int $defaultSiteId): string
     {
         $resolved = [];

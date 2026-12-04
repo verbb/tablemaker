@@ -19,6 +19,7 @@ use Twig\Markup;
  *
  * Public `$columns` / `$rows` are DualAccessMap so Twig can use either named
  * `colN`/`rowN` keys or legacy positional indexes (`columns[loop.index0]`).
+ * Each row is a TableRow, which outputs current URLs for rich-text element links.
  */
 class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
 {
@@ -180,8 +181,9 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         $wrapped = [];
 
         foreach ($rows as $rowId => $row) {
-            $wrapped[(string)$rowId] = new DualAccessMap(
+            $wrapped[(string)$rowId] = new TableRow(
                 $row instanceof DualAccessMap ? $row->all() : (is_array($row) ? $row : []),
+                $this,
             );
         }
 

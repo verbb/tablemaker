@@ -182,6 +182,53 @@ it('resolves CraftLink fragments after the linked entry URI changes', function(s
     'encoded marker' => ['%23', true, '?source=table#details'],
 ]);
 
+it('outputs current CraftLink URLs from rows in Twig and GraphQL', function() {
+    $handle = $this->tableField->handle;
+    $siteId = $this->entry->siteId;
+    $settings = $this->section->getSiteSettings();
+    $settings[$siteId]->hasUrls = true;
+    $settings[$siteId]->uriFormat = 'news/{slug}';
+    $this->section->setSiteSettings($settings);
+    expect(Craft::$app->getEntries()->saveSection($this->section))->toBeTrue();
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+    $marker = '#entry:' . $this->entry->id . '@' . $siteId . ':url';
+    $this->entry->setFieldValue($handle, [
+        'columns' => [
+            ['heading' => 'Plan', 'type' => 'singleline'],
+            ['heading' => 'Details', 'type' => 'richtext'],
+        ],
+        'rows' => [['Basic', '<p><a href="' . Html::encode($this->entry->getUrl()) . $marker . '">Read more</a></p>']],
+    ]);
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+    $this->entry->slug = 'updated-rows-link';
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+    $currentHref = 'href="' . Html::encode($this->entry->getUrl()) . '"';
+    $value = Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle);
+    $stored = $value->toStorage();
+
+    $twig = Craft::$app->getView()->renderString(
+        '{% for row in value.rows %}{% for columnId, column in value.columns %}[{{ row[columnId] | raw }}]{% endfor %}{% for cell in row %}({{ cell | raw }}){% endfor %}{{ row[1] | raw }}{% endfor %}',
+        ['value' => $value],
+    );
+    expect(substr_count($twig, $currentHref))->toBe(3)
+        ->and($twig)->toContain('[Basic]', '(Basic)')
+        ->and($twig)->not->toContain('#entry:')
+        ->and($value->toStorage())->toBe($stored)
+        ->and($value->rowsArray()['row0']['col1'])->toContain($marker);
+
+    $schema = new GqlSchema([
+        'name' => 'Rows links', 'uid' => craft\helpers\StringHelper::UUID(),
+        'scope' => ["sections.{$this->section->uid}:read", "sites.{$this->entry->getSite()->uid}:read"],
+    ]);
+    $read = '{ entry(id: ' . $this->entry->id . ') { ... on ' . $this->entryType->handle . '_Entry { ' . $handle . ' { rows } } } }';
+    $result = Craft::$app->getGql()->executeQuery($schema, $read, null, null, true);
+    expect($result)->not->toHaveKey('errors');
+    expect($result['data']['entry'][$handle]['rows'][0][0])->toBe('Basic')
+        ->and($result['data']['entry'][$handle]['rows'][0][1])->toContain($currentHref)
+        ->not->toContain('#entry:');
+});
+
 it('keeps ordinary links and falls back to saved URLs for missing CraftLink elements', function() {
     $source = '<p><a href="https://example.test/page#details">Anchor</a> '
         . '<a href="https://example.test/old?source=table#details#entry:999999999@1">Missing entry</a> '
