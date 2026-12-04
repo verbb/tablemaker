@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.2.1 - 2026-12-05
 
 ### Fixed
 - Fixed rich-text element links outputting their reference marker instead of the element’s current URL when templates or GraphQL queries build tables from `rows` ([#86](https://github.com/verbb/tablemaker/issues/86)).
