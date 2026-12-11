@@ -1,0 +1,202 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getCustomCellSlotName } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
+
+import { columnTypeHasOptions, craftTypeToPk, registerServerColumnTypes } from './columnTypeMap.js';
+import { CustomCells } from './CustomCells.js';
+import {
+    getColumnTypeDefinition,
+    installColumnTypeQueue,
+    registerColumnType,
+    type TableMakerCellContext,
+} from './customColumnTypes.js';
+import {
+    contentNewRowDefaults,
+    contentSchemaColumns,
+    seedColumns,
+    seedContentRows,
+    serializeValueBlob,
+} from './shared.js';
+import type { ColumnDefinition } from './types.js';
+
+/** Just enough of an element for the custom-cell controller, without a DOM runtime. */
+class FakeElement {
+    className = '';
+    slot = '';
+    title = '';
+    textContent = '';
+    parentElement: FakeElement | null = null;
+    children: FakeElement[] = [];
+    isConnected = true;
+
+    appendChild(child: FakeElement): FakeElement {
+        child.remove();
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+    }
+
+    replaceChildren(...children: FakeElement[]): void {
+        this.children.forEach((child) => { child.parentElement = null; });
+        this.children = [];
+        children.forEach((child) => this.appendChild(child));
+    }
+
+    remove(): void {
+        if (this.parentElement) {
+            this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
+            this.parentElement = null;
+        }
+    }
+}
+
+const column = (id: string, type: string, extra: Partial<ColumnDefinition> = {}): ColumnDefinition => ({
+    _id: id, heading: id, width: '', align: 'left', type, options: [], ...extra,
+});
+
+const stubDom = (): void => {
+    vi.stubGlobal('document', { createElement: () => new FakeElement() });
+    vi.stubGlobal('Craft', { t: (_category: string, message: string) => message });
+};
+
+describe('custom column types', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('registers definitions queued before and after Table Maker loads', () => {
+        const render = () => new FakeElement() as unknown as HTMLElement;
+        const target = { TableMakerColumnTypes: [{ handle: 'queued-early', render }] } as unknown as Window;
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        installColumnTypeQueue(target);
+        target.TableMakerColumnTypes?.push({ handle: 'queued-late', render });
+        target.TableMakerColumnTypes?.push({ handle: '' } as never);
+
+        expect(getColumnTypeDefinition('queued-early')?.render).toBe(render);
+        expect(getColumnTypeDefinition('queued-late')?.render).toBe(render);
+        expect(error).toHaveBeenCalledOnce();
+
+        // A second install keeps the live queue rather than replacing it.
+        const queue = target.TableMakerColumnTypes;
+        installColumnTypeQueue(target);
+        expect(target.TableMakerColumnTypes).toBe(queue);
+        error.mockRestore();
+    });
+
+    it('configures cells from the server registry and keeps unregistered types read-only', () => {
+        registerServerColumnTypes({
+            rating: { input: 'custom', defaultValue: 3 },
+            percent: { input: 'number' },
+            tags: { input: 'custom', hasOptions: true },
+        });
+
+        const columns = [
+            column('col0', 'rating'),
+            column('col1', 'percent'),
+            column('col2', 'tags', { options: [{ label: 'New', value: 'new', default: true }] }),
+            column('col3', 'retired'),
+        ];
+        const schema = contentSchemaColumns(columns);
+
+        expect(schema.map((item) => item.type)).toEqual(['custom', 'number', 'custom', 'custom']);
+        expect(schema[2].options).toEqual([{ label: 'New', value: 'new' }]);
+        expect(contentNewRowDefaults(columns)).toEqual({ col0: 3, col1: '', col2: 'new', col3: '' });
+        expect(columnTypeHasOptions('tags')).toBe(true);
+        expect(craftTypeToPk('singleline')).toBe('text');
+        expect(craftTypeToPk('heading')).toBe('text');
+    });
+
+    it('round-trips structured values for custom and unregistered columns', () => {
+        registerServerColumnTypes({ rating: { input: 'custom', defaultValue: 3 } });
+
+        const settings = {
+            name: 'custom',
+            columns: {
+                col0: { heading: 'Rating', type: 'rating' },
+                col1: { heading: 'Legacy', type: 'retired' },
+                col2: { heading: 'Text', type: 'singleline' },
+            },
+            rows: { row0: { col0: { stars: 4 }, col1: ['a', 'b'], col2: { stray: true } } },
+        };
+        const columns = seedColumns(settings);
+        const payload = JSON.parse(serializeValueBlob(columns, seedContentRows(settings, columns), settings));
+
+        expect(payload.rows.row0).toEqual({ col0: { stars: 4 }, col1: ['a', 'b'], col2: '' });
+    });
+
+    it('keeps editors mounted while they write values, and updates them for outside changes', () => {
+        stubDom();
+        registerServerColumnTypes({ counter: { input: 'custom', defaultValue: 0 } });
+
+        const render = vi.fn((context: TableMakerCellContext) => {
+            const element = new FakeElement();
+            element.textContent = String(context.value);
+            return element as unknown as HTMLElement;
+        });
+        const update = vi.fn((element: HTMLElement, context: TableMakerCellContext) => {
+            element.textContent = String(context.value);
+        });
+        const destroy = vi.fn();
+        registerColumnType({ handle: 'counter', render, update, destroy });
+
+        const table = new FakeElement();
+        const columns = [column('col0', 'counter'), column('col1', 'singleline')];
+        let rows = [{ _id: 'row0', col0: 1, col1: 'A' }, { _id: 'row1', col0: 2, col1: 'B' }];
+        const cells = new CustomCells((rowId, columnId, value) => {
+            // The table hands back rebuilt rows after a write, like pk-change.
+            rows = rows.map((row) => row._id === rowId ? { ...row, [columnId]: value } : { ...row });
+            cells.sync(table as unknown as HTMLElement, columns, rows, false);
+        });
+
+        cells.sync(table as unknown as HTMLElement, columns, rows, false);
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(table.children.map((wrapper) => wrapper.slot)).toHaveLength(2);
+        expect(render.mock.calls[0][0].column).toMatchObject({ id: 'col0', type: 'counter' });
+
+        render.mock.calls[0][0].setValue(5);
+        expect(rows[0].col0).toBe(5);
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(update).not.toHaveBeenCalled();
+
+        rows = [{ ...rows[0], col0: 9 }, rows[1]];
+        cells.sync(table as unknown as HTMLElement, columns, rows, false);
+        expect(update).toHaveBeenCalledOnce();
+        expect(table.children[0].children[0].textContent).toBe('9');
+
+        cells.sync(table as unknown as HTMLElement, columns, [rows[0]], false);
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(table.children).toHaveLength(1);
+
+        // Disabling the field renders the editors again with the new state.
+        cells.sync(table as unknown as HTMLElement, columns, [rows[0]], true);
+        expect(render).toHaveBeenCalledTimes(3);
+        expect(render.mock.calls[2][0].disabled).toBe(true);
+    });
+
+    it('shows unregistered values read-only until their editor is registered', () => {
+        stubDom();
+        registerServerColumnTypes({ late: { input: 'custom' } });
+
+        const table = new FakeElement();
+        const columns = [column('col0', 'late'), column('col1', 'retired')];
+        const rows = [{ _id: 'row0', col0: 'Saved', col1: { kept: true } }];
+        const onChange = vi.fn();
+        const cells = new CustomCells(onChange);
+
+        cells.sync(table as unknown as HTMLElement, columns, rows, false);
+        const previews = table.children.map((wrapper) => wrapper.children[0]);
+        expect(previews.map((preview) => preview.className)).toEqual(['tm-custom-cell-unavailable', 'tm-custom-cell-unavailable']);
+        expect(previews.map((preview) => preview.textContent)).toEqual(['Saved', '{"kept":true}']);
+
+        const render = vi.fn(() => new FakeElement() as unknown as HTMLElement);
+        registerColumnType({ handle: 'late', render });
+
+        expect(render).toHaveBeenCalledOnce();
+        // Slot names place each cell, so the replacement's DOM position doesn't matter.
+        const bySlot = Object.fromEntries(table.children.map((wrapper) => [wrapper.slot, wrapper.children[0].className]));
+        expect(bySlot).toEqual({
+            [getCustomCellSlotName('row0', 'col0')]: '',
+            [getCustomCellSlotName('row0', 'col1')]: 'tm-custom-cell-unavailable',
+        });
+        expect(table.children).toHaveLength(2);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+});

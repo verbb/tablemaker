@@ -87,8 +87,8 @@
     "file": "assets/rolldown-runtime-DK3Fl9T5.js",
     "name": "rolldown-runtime"
   },
-  "_shared-D-3xTDpe.js": {
-    "file": "assets/shared-D-3xTDpe.js",
+  "_shared-C1knyNUi.js": {
+    "file": "assets/shared-C1knyNUi.js",
     "name": "shared"
   },
   "_tablemakerPkComponents-ByRahHM1.js": {
@@ -111,21 +111,21 @@
     ]
   },
   "field/src/js/input/ColumnsSchemaDialog.ts": {
-    "file": "assets/ColumnsSchemaDialog-DkqukIvn.js",
+    "file": "assets/ColumnsSchemaDialog-CksLijwq.js",
     "name": "ColumnsSchemaDialog",
     "src": "field/src/js/input/ColumnsSchemaDialog.ts",
     "isDynamicEntry": true,
     "imports": [
-      "_shared-D-3xTDpe.js"
+      "_shared-C1knyNUi.js"
     ]
   },
   "field/src/js/input/MergeCellsDialog.ts": {
-    "file": "assets/MergeCellsDialog-DoJ9LDe6.js",
+    "file": "assets/MergeCellsDialog-iBRqUJ4u.js",
     "name": "MergeCellsDialog",
     "src": "field/src/js/input/MergeCellsDialog.ts",
     "isDynamicEntry": true,
     "imports": [
-      "_shared-D-3xTDpe.js"
+      "_shared-C1knyNUi.js"
     ]
   },
   "field/src/js/input/RichTextCellDialog.ts": {
@@ -153,14 +153,14 @@
     ]
   },
   "field/src/js/tablemaker.ts": {
-    "file": "assets/tablemaker-B-u0FGsQ.js",
+    "file": "assets/tablemaker-CgrQryID.js",
     "name": "tablemaker",
     "src": "field/src/js/tablemaker.ts",
     "isEntry": true,
     "imports": [
       "_tablemakerPkComponents-ByRahHM1.js",
       "_preload-helper-CRzLMJPS.js",
-      "_shared-D-3xTDpe.js"
+      "_shared-C1knyNUi.js"
     ],
     "dynamicImports": [
       "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js",
@@ -171,7 +171,7 @@
       "field/src/js/input/RichTextCellDialog.ts"
     ],
     "css": [
-      "assets/tablemaker-CQXacdFT.css"
+      "assets/tablemaker-CbMTLqXa.css"
     ]
   }
 }

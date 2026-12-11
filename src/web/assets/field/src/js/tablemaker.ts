@@ -4,6 +4,7 @@ import { allDefined } from '@verbb/plugin-kit-web/plugin-kit';
 
 import { TABLEMAKER_PK_COMPONENTS } from './tablemakerPkComponents.js';
 import { TableMakerInput } from './input/TableMakerInput';
+import { installColumnTypeQueue, registerColumnType } from './input/customColumnTypes.js';
 
 const INPUT_SELECTOR = '[data-tablemaker-auto-mount]';
 
@@ -42,6 +43,10 @@ const startObserver = (): void => {
 
 Craft.TableMaker = Craft.TableMaker || {};
 Craft.TableMaker.mountAll = mountAll;
+Craft.TableMaker.registerColumnType = registerColumnType;
+
+// Take definitions queued before this module loaded, before any input mounts.
+installColumnTypeQueue();
 Craft.TableMaker.startAutoMountObserver = (): void => {
     if (Craft.TableMaker.__autoMountObserverStarted) {
         return;

@@ -27,6 +27,7 @@
         "collapsable": false,
         "children": [
             "developers/events",
+            "developers/custom-column-types",
             "developers/custom-link-types"
         ]
     },

@@ -7,8 +7,9 @@ use ArrayIterator;
 use Traversable;
 
 /**
- * A row of a field value. Reading a rich-text cell converts its element-link
- * markers into current URLs, while `all()` keeps the stored cell content.
+ * A row of a field value. Reading a cell returns its column type's output value,
+ * so rich-text element-link markers become current URLs, while `all()` keeps the
+ * stored cell content.
  */
 class TableRow extends DualAccessMap
 {
@@ -58,7 +59,7 @@ class TableRow extends DualAccessMap
 
     private function _resolveCell(string $colId, mixed $value): mixed
     {
-        if (!$this->_table || !is_string($value) || $value === '') {
+        if (!$this->_table || $value === null || $value === '') {
             return $value;
         }
 
@@ -68,10 +69,10 @@ class TableRow extends DualAccessMap
             $column = $column->all();
         }
 
-        if (!is_array($column) || TableValue::normalizeType($column['type'] ?? '') !== 'richtext') {
+        if (!is_array($column)) {
             return $value;
         }
 
-        return TableValue::resolveRichTextLinks($value, $this->_table->siteId);
+        return TableValue::columnType($column['type'] ?? '')->getOutputValue($value, $this->_table->siteId);
     }
 }

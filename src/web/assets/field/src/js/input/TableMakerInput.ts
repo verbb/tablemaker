@@ -14,6 +14,8 @@ import {
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
 import type { Colspans, ColumnDefinition } from './types.js';
+import { registerServerColumnTypes } from './columnTypeMap.js';
+import { CustomCells } from './CustomCells.js';
 import {
     clearCoveredCells,
     contentNewRowDefaults,
@@ -58,6 +60,13 @@ export class TableMakerInput {
     private caption = '';
     private rowsTable: PkEditableTable | null = null;
     private captionInput: (HTMLElement & { value: string }) | null = null;
+    private readonly customCells = new CustomCells((rowId, columnId, value) => {
+        const rowIndex = this.contentRows.findIndex((row) => String(row._id) === rowId);
+
+        if (rowIndex !== -1) {
+            this.rowsTable?.setCellValue(rowIndex, columnId, value);
+        }
+    });
 
     private readonly handleInlineRichTextPointerDown = (event: PointerEvent): void => {
         if (!this.isInlineRichTextEventInside(event)) {
@@ -130,6 +139,7 @@ export class TableMakerInput {
             ]);
         }
 
+        registerServerColumnTypes(this.settings.columnTypes);
         this.columns = seedColumns(this.settings);
         this.contentRows = seedContentRows(this.settings, this.columns);
         this.colspans = normalizeColspans(this.settings.colspans, this.columnIds(), this.rowIds());
@@ -299,11 +309,13 @@ export class TableMakerInput {
             table.rows = this.contentRows;
             this.applyRowBounds(table);
             this.mountRichTextCells(table);
+            this.mountCustomCells(table);
             this.syncValueBlob();
         }) as EventListener);
 
         this.rowsTable = table;
         this.mountRichTextCells(table);
+        this.mountCustomCells(table);
 
         return table;
     }
@@ -373,6 +385,12 @@ export class TableMakerInput {
         this.rowsTable.rows = this.contentRows;
         this.applyRowBounds(this.rowsTable);
         this.mountRichTextCells(this.rowsTable);
+        this.mountCustomCells(this.rowsTable);
+    }
+
+    /** Project editors for JavaScript-registered and unregistered column types. */
+    private mountCustomCells(table: PkEditableTable): void {
+        this.customCells.sync(table, this.columns, this.contentRows, this.hiddenInput?.disabled ?? false);
     }
 
     private columnIds(): string[] {

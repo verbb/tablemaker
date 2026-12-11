@@ -115,6 +115,7 @@
     values: allowedValues,
     showAllOption: true,
 }) }}
+{# Craft namespaces field settings itself, so these names stay relative like the checkboxes'. #}
 {% for type in unavailableAllowedColumnTypes %}
     <input type="hidden" name="allowedColumnTypes[]" value="{{ type }}">
 {% endfor %}

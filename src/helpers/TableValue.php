@@ -1,21 +1,16 @@
 <?php
 namespace verbb\tablemaker\helpers;
 
+use verbb\tablemaker\TableMaker;
+use verbb\tablemaker\base\ColumnTypeInterface;
 use verbb\tablemaker\fields\TableMakerField;
 use verbb\tablemaker\models\TableMakerData;
 
 use Craft;
-use craft\fields\data\ColorData;
-use craft\helpers\DateTimeHelper;
 use craft\helpers\Html;
 use craft\helpers\HtmlPurifier;
 use craft\helpers\Json;
-use craft\helpers\StringHelper;
 use craft\helpers\UrlHelper;
-use craft\validators\ColorValidator;
-use craft\validators\UrlValidator;
-
-use yii\validators\EmailValidator;
 
 /**
  * Canonical Table Maker value shaping: colN/rowN maps, cell coercion, safe HTML.
@@ -115,7 +110,7 @@ class TableValue
                 $next['align'] = self::normalizeAlignment($column['align'] ?? '');
             }
 
-            if ($type === 'select') {
+            if (self::columnType($type)->hasOptions()) {
                 $next['options'] = self::normalizeOptions($column['options'] ?? []);
             }
 
@@ -227,16 +222,16 @@ class TableValue
                     continue;
                 }
 
-                $type = self::normalizeType($column['type'] ?? 'singleline');
+                $columnType = self::columnType($column['type'] ?? 'singleline');
                 $align = self::normalizeAlignment($column['align'] ?? '');
                 $alignAttr = $align !== ''
                     ? ' align="' . $align . '" style="text-align: ' . $align . ';"'
                     : '';
                 $spanAttr = $span > 1 ? ' colspan="' . $span . '"' : '';
-                $cellHtml = self::renderCellHtml($type, $row[$colId] ?? null, $siteId);
+                $cellHtml = $columnType->getCellHtml($row[$colId] ?? null, $siteId);
 
                 // Craft Table “Row heading” parity — body cell as <th scope="row"> (#6).
-                if ($type === 'heading') {
+                if ($columnType->isRowHeading()) {
                     $inner .= '<th scope="row"' . $spanAttr . $alignAttr . '>' . $cellHtml . '</th>';
                 } else {
                     $inner .= '<td' . $spanAttr . $alignAttr . '>' . $cellHtml . '</td>';
@@ -277,6 +272,15 @@ class TableValue
         return $type !== '' ? $type : 'singleline';
     }
 
+    /**
+     * The registered type for a column's `type`, or the read-only fallback that
+     * keeps cells unchanged when the type is no longer registered.
+     */
+    public static function columnType(mixed $type): ColumnTypeInterface
+    {
+        return TableMaker::$plugin->getColumnTypes()->getColumnType(self::normalizeType($type));
+    }
+
     public static function normalizeAlignment(mixed $align): string
     {
         $align = strtolower((string)$align);
@@ -286,149 +290,16 @@ class TableValue
 
     /**
      * Coerce a cell for in-memory / CP use. Display-only transforms (nl2br) stay
-     * in renderCellHtml — not here — so saved content is not mutated.
+     * in the type's cell HTML — not here — so saved content is not mutated.
      */
     public static function normalizeCell(string $type, mixed $value, bool $fromRequest = false): mixed
     {
-        $type = self::normalizeType($type);
-
-        if (is_array($value) && !in_array($type, ['date', 'time'], true)) {
-            // Drifted date/time picker payloads on non-date columns, etc.
-            return in_array($type, ['checkbox', 'lightswitch'], true) ? false : '';
-        }
-
-        switch ($type) {
-            case 'checkbox':
-            case 'lightswitch':
-                return $value === true || $value === 1 || $value === '1' || $value === 'true';
-
-            case 'color':
-                if ($value instanceof ColorData) {
-                    return (string)$value;
-                }
-
-                if (!$value || $value === '#') {
-                    return null;
-                }
-
-                $value = strtolower((string)$value);
-
-                if ($value[0] !== '#') {
-                    $value = '#' . $value;
-                }
-
-                if (strlen($value) === 4) {
-                    $value = '#' . $value[1] . $value[1] . $value[2] . $value[2] . $value[3] . $value[3];
-                }
-
-                return (string)(new ColorData($value));
-
-            case 'date':
-            case 'time':
-                if ($value === null || $value === '') {
-                    return null;
-                }
-
-                if ($type === 'date' && is_string($value)
-                    && preg_match('/^(\d{4})-(\d{2})-(\d{2})/', trim($value), $parts)
-                    && !checkdate((int)$parts[2], (int)$parts[3], (int)$parts[1])) {
-                    return null;
-                }
-
-                if ($type === 'time' && is_string($value)
-                    && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', trim($value))) {
-                    // A time-only cell has no date to resolve through a DST transition.
-                    return trim($value);
-                }
-
-                // Canonical CP/storage forms match pk-date-picker (Y-m-d) and
-                // pk-time-picker (H:i). Full ISO8601 from older saves is accepted
-                // on read so column edits no longer wipe or NaN-corrupt cells (#54).
-                // These are wall values, not instants; converting time zones before
-                // dropping the zone changes legacy values and drifts on every save.
-                // Parse unzoned values in UTC so skipped local dates/hours cannot roll over.
-                $dateTime = DateTimeHelper::toDateTime($value, false, false);
-
-                if (!$dateTime) {
-                    return null;
-                }
-
-                return $type === 'date'
-                    ? $dateTime->format('Y-m-d')
-                    : $dateTime->format('H:i');
-
-            case 'number':
-                if ($value === null || $value === '') {
-                    return null;
-                }
-
-                if (is_string($value)) {
-                    $value = trim($value);
-
-                    if ($value === '') {
-                        return null;
-                    }
-
-                    // Keep exact digits across PHP, JSON and the browser. Native
-                    // number inputs omit a leading plus and a trailing decimal point.
-                    if (is_numeric($value)) {
-                        $value = ltrim($value, '+');
-                        $value = preg_replace('/\.(?=[eE]|$)/', '', $value) ?? $value;
-                    }
-
-                    return $value;
-                }
-
-                if ((is_int($value) && ($value > 9007199254740991 || $value < -9007199254740991))
-                    || (is_float($value) && !is_finite($value))) {
-                    return (string)$value;
-                }
-
-                return $value;
-
-            case 'select':
-                // Dropdown values are escaped on storage too; decode without trimming
-                // so the saved value still matches the option's exact identifier.
-                return is_string($value) && !$fromRequest
-                    ? StringHelper::unescapeShortcodes(StringHelper::shortcodesToEmoji($value))
-                    : $value;
-
-            case 'heading':
-            case 'singleline':
-            case 'multiline':
-            case 'email':
-            case 'url':
-                if ($value === null) {
-                    return null;
-                }
-
-                $value = (string)$value;
-
-                if (!$fromRequest) {
-                    $value = StringHelper::unescapeShortcodes(StringHelper::shortcodesToEmoji($value));
-                }
-
-                // StringHelper::convertLineBreaks requires Craft 5.9; retain the
-                // same Unicode normalization on the supported Craft 5.6 baseline.
-                $value = preg_replace('/\R/u', "\n", $value) ?? $value;
-
-                return $type === 'multiline' ? $value : trim($value);
-
-            case 'richtext':
-                if ($value === null) {
-                    return null;
-                }
-
-                return self::sanitizeRichText((string)$value);
-        }
-
-        return $value;
+        return self::columnType($type)->normalizeValue($value, $fromRequest);
     }
 
     public static function serializeCell(string $type, mixed $value): mixed
     {
-        $type = self::normalizeType($type);
-        $value = self::normalizeCell($type, $value, true);
+        $value = self::columnType($type)->serializeValue($value);
 
         // Explicit JSON string encoding preserves literal shortcodes/backslashes
         // and every Unicode character, including on databases without mb4 support.
@@ -437,45 +308,14 @@ class TableValue
 
     public static function validateCell(string $type, mixed $value, ?string &$error = null): bool
     {
-        $type = self::normalizeType($type);
-        $value = self::normalizeCell($type, $value, true);
+        $columnType = self::columnType($type);
+        $value = $columnType->normalizeValue($value, true);
 
         if ($value === null || $value === '') {
             return true;
         }
 
-        switch ($type) {
-            case 'number':
-                if (!is_numeric($value) || !is_finite((float)$value)) {
-                    $error = Craft::t('tablemaker', 'Number cells must contain a finite number.');
-
-                    return false;
-                }
-
-                return true;
-            case 'color':
-                if ($value instanceof ColorData) {
-                    $value = $value->getHex();
-                }
-
-                $validator = new ColorValidator();
-
-                break;
-            case 'url':
-                $validator = new UrlValidator();
-
-                break;
-            case 'email':
-                $validator = new EmailValidator();
-
-                break;
-            default:
-                return true;
-        }
-
-        $validator->message = str_replace('{attribute}', '{value}', (string)$validator->message);
-
-        return $validator->validate($value, $error);
+        return $columnType->validateValue($value, $error);
     }
 
     /**
@@ -535,13 +375,10 @@ class TableValue
             }
 
             foreach ($columns as $colId => $column) {
-                $cell = $row[$colId] ?? null;
+                $text = self::columnType($column['type'] ?? 'singleline')->getSearchKeywords($row[$colId] ?? null);
 
-                if (is_scalar($cell) && (string)$cell !== '' && !is_bool($cell)) {
-                    $text = self::_stringifyCell($cell);
-                    $parts[] = self::normalizeType($column['type'] ?? 'singleline') === 'richtext'
-                        ? trim(Html::decode(strip_tags($text)))
-                        : $text;
+                if ($text !== '') {
+                    $parts[] = $text;
                 }
             }
         }
@@ -558,7 +395,7 @@ class TableValue
      */
     public static function rowsForGql(array $columns, array $rows): array
     {
-        $colIds = array_keys($columns);
+        $columnTypes = array_map(fn(mixed $column) => self::columnType($column['type'] ?? 'singleline'), $columns);
         $out = [];
 
         foreach ($rows as $row) {
@@ -568,28 +405,8 @@ class TableValue
 
             $line = [];
 
-            foreach ($colIds as $colId) {
-                $type = self::normalizeType($columns[$colId]['type'] ?? 'singleline');
-                $cell = $row[$colId] ?? null;
-
-                if (in_array($type, ['date', 'time'], true)) {
-                    if ($cell instanceof \DateTimeInterface) {
-                        $cell = $type === 'date' ? $cell->format('Y-m-d') : $cell->format('H:i');
-                    } elseif ($cell !== null && $cell !== '') {
-                        // Already canonical Y-m-d / H:i (or legacy ISO) — keep as string.
-                        $cell = (string)$cell;
-                    } else {
-                        $cell = null;
-                    }
-                } elseif (is_bool($cell)) {
-                    $cell = $cell ? '1' : '';
-                } elseif (is_array($cell)) {
-                    $cell = '';
-                } elseif ($cell !== null) {
-                    $cell = self::_stringifyCell($cell);
-                }
-
-                $line[] = $cell;
+            foreach ($columnTypes as $colId => $columnType) {
+                $line[] = $columnType->getGqlValue($row[$colId] ?? null);
             }
 
             $out[] = $line;
@@ -758,7 +575,7 @@ class TableValue
             if (!isset($allowed[$type]) && $existingType !== $type) {
                 $column['type'] = $fallback;
 
-                if ($fallback !== 'select') {
+                if (!self::columnType($fallback)->hasOptions()) {
                     unset($column['options']);
                 }
 
@@ -767,13 +584,6 @@ class TableValue
         }
 
         return $columns;
-    }
-
-    private static function _stringifyCell(mixed $value): string
-    {
-        // PHP's display precision can truncate native decimals that storage
-        // preserves. Use the same round-trippable spelling as JSON persistence.
-        return is_float($value) && is_finite($value) ? Json::encode($value) : (string)$value;
     }
 
     private static function _restoreOrder(mixed $items, mixed $order): mixed
@@ -845,7 +655,7 @@ class TableValue
                 'options' => [],
             ];
 
-            if ($type === 'select') {
+            if (self::columnType($type)->hasOptions()) {
                 $next['options'] = self::normalizeOptions($column['options'] ?? []);
             }
 
@@ -1013,42 +823,6 @@ class TableValue
         return $out;
     }
 
-    private static function renderCellHtml(string $type, mixed $value, ?int $siteId = null): string
-    {
-        if ($value === null || $value === '') {
-            return '';
-        }
-
-        if (is_array($value)) {
-            return '';
-        }
-
-        if (is_bool($value)) {
-            return $value ? '1' : '';
-        }
-
-        $string = self::_stringifyCell($value);
-
-        if ($type === 'multiline') {
-            // Encode first so nl2br only injects safe <br> tags.
-            return nl2br(Html::encode($string), false);
-        }
-
-        if ($type === 'richtext') {
-            $html = self::sanitizeRichText($string);
-            $html = self::_resolveRichTextLinkRefs($html, $siteId);
-            $html = Craft::$app->getElements()->parseRefs($html, $siteId);
-
-            // Reference attributes are dynamic content, so enforce the same
-            // rich-text policy after Craft has inserted their current values.
-            $html = self::sanitizeRichText($html);
-
-            return $html;
-        }
-
-        return Html::encode($string);
-    }
-
     /**
      * Replace CraftLink element-link markers in a sanitised rich-text cell with
      * the elements' current URLs, for output that doesn't go through `table()`.
@@ -1114,7 +888,7 @@ class TableValue
     }
 
     /** Keep the cell contract as HTML text while enforcing the vocabulary of Table Maker's toolbar options. */
-    private static function sanitizeRichText(string $value): string
+    public static function sanitizeRichText(string $value): string
     {
         return HtmlPurifier::process($value, [
             'HTML.Allowed' => self::RICH_TEXT_ALLOWED_HTML,

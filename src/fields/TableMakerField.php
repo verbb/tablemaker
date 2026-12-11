@@ -1,10 +1,12 @@
 <?php
 namespace verbb\tablemaker\fields;
 
+use verbb\tablemaker\TableMaker;
 use verbb\tablemaker\helpers\Plugin;
 use verbb\tablemaker\helpers\TableValue;
 use verbb\tablemaker\models\RejectedTableData;
 use verbb\tablemaker\models\TableMakerData;
+use verbb\tablemaker\services\ColumnTypes;
 
 use Craft;
 use craft\base\CrossSiteCopyableFieldInterface;
@@ -44,6 +46,11 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
      * @event RegisterComponentTypesEvent The event that is triggered when registering the element types rich-text cells can link to.
      */
     public const EVENT_REGISTER_RICH_TEXT_LINK_TYPES = 'registerRichTextLinkTypes';
+
+    /**
+     * @event RegisterComponentTypesEvent The event that is triggered when registering column types.
+     */
+    public const EVENT_REGISTER_COLUMN_TYPES = 'registerColumnTypes';
 
     private const MIN_CKEDITOR_VERSION = '5.0.0';
     private const REJECTED_ERRORS_KEY = '__tableMakerErrors';
@@ -85,7 +92,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         }
 
         if (is_string($value)) {
-            return in_array($value, $all, true) ? [$value] : '*';
+            $value = [$value];
         }
 
         if (!is_array($value)) {
@@ -98,23 +105,30 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
 
         $filtered = array_values(array_intersect($all, $value));
 
-        if ($filtered === [] || count($filtered) === count($all)) {
+        // Registered types can disappear while their plugin is disabled. Keep
+        // their handles too, rather than widening the field to every type.
+        $unregistered = array_values(array_unique(array_filter(
+            array_diff($value, $all),
+            static fn(mixed $handle): bool => is_string($handle) && preg_match(ColumnTypes::HANDLE_PATTERN, $handle) === 1,
+        )));
+
+        if (($filtered === [] && $unregistered === []) || count($filtered) === count($all)) {
             return '*';
         }
 
-        return $filtered;
+        return [...$filtered, ...$unregistered];
     }
 
     /** Available Craft-style type map (handle → label), sorted by label. */
     public static function allColumnTypeOptions(): array
     {
-        $typeOptions = self::allColumnTypeLabels();
+        $columnTypes = TableMaker::$plugin->getColumnTypes()->getAllColumnTypes();
 
-        if (!self::isCkeditorAvailable()) {
-            unset($typeOptions['richtext']);
-        }
-
-        return $typeOptions;
+        return array_filter(
+            self::allColumnTypeLabels(),
+            static fn(string $handle): bool => $columnTypes[$handle]::isSelectable(),
+            ARRAY_FILTER_USE_KEY,
+        );
     }
 
     /**
@@ -123,21 +137,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
      */
     public static function allColumnTypeLabels(): array
     {
-        $typeOptions = [
-            'checkbox' => Craft::t('app', 'Checkbox'),
-            'color' => Craft::t('app', 'Color'),
-            'date' => Craft::t('app', 'Date'),
-            'select' => Craft::t('app', 'Dropdown'),
-            'email' => Craft::t('app', 'Email'),
-            'heading' => Craft::t('app', 'Row heading'),
-            'lightswitch' => Craft::t('app', 'Lightswitch'),
-            'multiline' => Craft::t('app', 'Multi-line text'),
-            'number' => Craft::t('app', 'Number'),
-            'richtext' => Craft::t('tablemaker', 'Rich text'),
-            'singleline' => Craft::t('app', 'Single-line text'),
-            'time' => Craft::t('app', 'Time'),
-            'url' => Craft::t('app', 'URL'),
-        ];
+        $typeOptions = array_map(
+            static fn($columnType): string => $columnType::displayName(),
+            TableMaker::$plugin->getColumnTypes()->getAllColumnTypes(),
+        );
         asort($typeOptions);
 
         return $typeOptions;
@@ -346,7 +349,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
      */
     public bool $enableMergedCells = false;
 
-    /** Column type handles editors may use. `*` means all built-in types (#53). */
+    /** Column type handles editors may use. `*` means all registered types (#53). */
     public mixed $allowedColumnTypes = '*';
 
     public ?int $minRows = null;
@@ -460,6 +463,14 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         }
 
         $allowedColumnTypes = self::normalizeAllowedColumnTypesSetting($this->allowedColumnTypes);
+
+        // Saved handles of unregistered types can't be chosen, so new columns
+        // must not fall back to them. An empty list leaves columns unconstrained,
+        // matching the editor, which then offers every available type.
+        if (is_array($allowedColumnTypes)) {
+            $allowedColumnTypes = array_values(array_intersect($allowedColumnTypes, array_keys(self::allColumnTypeLabels())));
+        }
+
         $data = TableValue::normalize(
             $value,
             true,
@@ -837,21 +848,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             $defaults = [];
 
             foreach ($columns as $columnId => $column) {
-                $type = $column['type'] ?? 'singleline';
-                $defaults[$columnId] = in_array($type, ['checkbox', 'lightswitch'], true) ? false : '';
-
-                if ($type === 'select') {
-                    $options = $column['options'] ?? [];
-                    $defaults[$columnId] = $options[0]['value'] ?? '';
-
-                    foreach ($options as $option) {
-                        if (!empty($option['default'])) {
-                            $defaults[$columnId] = $option['value'];
-
-                            break;
-                        }
-                    }
-                }
+                $defaults[$columnId] = TableValue::columnType($column['type'] ?? 'singleline')->getDefaultValue($column);
             }
 
             $nextIndex = 0;
@@ -888,15 +885,17 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         // them against the editor's columns so the snapshot matches the browser.
         $colspans = TableValue::normalizeColspans($data->colspans, $columns, $rows);
 
-        // PHP and JavaScript spell some floats differently in JSON. Use the same
-        // exact string for the initial form snapshot and the mounted editor.
+        // The initial form snapshot and the mounted editor must start from the
+        // same values, or merely opening an element creates a provisional draft.
+        $columnTypes = array_map(fn(array $column) => TableValue::columnType($column['type'] ?? 'singleline'), $columns);
+
         foreach ($rows as $rowId => $row) {
-            foreach ($columns as $columnId => $column) {
-                if (($column['type'] ?? '') === 'number' && is_float($row[$columnId] ?? null)) {
-                    $rows[$rowId][$columnId] = Json::encode($row[$columnId]);
-                }
+            foreach ($columnTypes as $columnId => $columnType) {
+                $rows[$rowId][$columnId] = $columnType->getEditorValue($row[$columnId] ?? null);
             }
         }
+
+        $this->_registerColumnTypeAssets($typeOptions, $columnTypes);
 
         // Keys are already colN/rowN from TableValue — do not re-prefix (avoids colcol0).
         $componentSettings = [
@@ -918,6 +917,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                 : '',
             'typeOptions' => $typeOptions,
             'typeLabels' => self::allColumnTypeLabels(),
+            'columnTypes' => $this->_columnTypeInputSettings(),
             'ckeditorAvailable' => $ckeditorAvailable,
             'richTextEditingMode' => self::normalizeRichTextEditingMode($this->richTextEditingMode),
             'richTextLinkOptions' => $ckeditorAvailable ? $this->_richTextLinkOptions($element) : [],
@@ -983,6 +983,48 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             return $value?->columnsArray() ?? [];
         } catch (Throwable) {
             return [];
+        }
+    }
+
+    /**
+     * How the control panel edits each registered type. Columns whose type isn't
+     * listed are kept read-only by the field input.
+     */
+    private function _columnTypeInputSettings(): array
+    {
+        $settings = [];
+
+        foreach (TableMaker::$plugin->getColumnTypes()->getAllColumnTypes() as $handle => $columnType) {
+            $settings[$handle] = [
+                'input' => $columnType->getInputType(),
+                'hasOptions' => $columnType->hasOptions(),
+                'isRowHeading' => $columnType->isRowHeading(),
+                'defaultValue' => $columnType->getDefaultValue(),
+            ];
+        }
+
+        return $settings;
+    }
+
+    /**
+     * Register cell editor assets for types editors can choose, plus any type an
+     * existing column still uses after the field's allowed types changed.
+     */
+    private function _registerColumnTypeAssets(array $typeOptions, array $columnTypes): void
+    {
+        $registered = [];
+
+        foreach ([...array_keys($typeOptions), ...array_map(fn($columnType) => $columnType::handle(), $columnTypes)] as $handle) {
+            if ($handle === '' || isset($registered[$handle])) {
+                continue;
+            }
+
+            $registered[$handle] = true;
+            $columnType = TableValue::columnType($handle);
+
+            if ($columnType::isSelectable()) {
+                $columnType->registerInputAssets();
+            }
         }
     }
 
@@ -1244,7 +1286,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             $editorColumn['width'] = (string)($column['width'] ?? '');
             $editorColumn['align'] = TableValue::normalizeAlignment($column['align'] ?? '') ?: 'left';
 
-            if ($type === 'select') {
+            if (TableValue::columnType($type)->hasOptions()) {
                 $editorColumn['options'] = array_map(static fn(array $option): array => [
                     'label' => (string)($option['label'] ?? $option['value'] ?? ''),
                     'value' => (string)($option['value'] ?? $option['label'] ?? ''),
@@ -1260,17 +1302,9 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         foreach ($rows as $rowId => $row) {
             $editorRow = [];
 
-            foreach ($editorColumns as $columnId => $column) {
-                $value = $row[$columnId] ?? null;
-                $type = $column['type'];
-
-                if (in_array($type, ['checkbox', 'lightswitch'], true)) {
-                    $value = $value === true || $value === 1 || $value === '1' || $value === 'true';
-                } elseif ($value === null || is_object($value) || is_array($value)) {
-                    $value = '';
-                }
-
-                $editorRow[$columnId] = $value;
+            // Rows already hold each type's editor values.
+            foreach (array_keys($editorColumns) as $columnId) {
+                $editorRow[$columnId] = $row[$columnId] ?? '';
             }
 
             $editorRows[(string)$rowId] = (object)$editorRow;

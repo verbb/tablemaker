@@ -4,6 +4,7 @@
 
 ### Added
 - Added merged cells, so a cell can span several columns. Turn on the new **Enable Merged Cells** field setting, then choose **Merge cells** in a row’s actions menu. The generated table outputs spans as `colspan` attributes, and templates and GraphQL can read them through `colspan()`, `colspans` and the GraphQL `colspans` field ([#63](https://github.com/verbb/tablemaker/issues/63)).
+- Added the `registerColumnTypes` event, so modules and plugins can register their own column types with custom storage, validation, rendering and control panel cell editors ([#65](https://github.com/verbb/tablemaker/issues/65)).
 
 ### Fixed
 - Fixed an error when saving a Table Maker field’s settings while CKEditor isn’t installed.

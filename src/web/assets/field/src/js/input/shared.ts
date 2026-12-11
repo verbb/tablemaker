@@ -1,5 +1,5 @@
 import type { Colspans, ColumnDefinition, TableColumn, TableMakerSettings } from './types.js';
-import { craftTypeToPk } from './columnTypeMap.js';
+import { columnTypeHasOptions, columnTypeSettings, craftTypeToPk, isCustomCellType } from './columnTypeMap.js';
 import { defaultSelectValue, normalizeDropdownOptions, toPkSelectOptions } from './options.js';
 import type {
     PkEditableTableColumn,
@@ -187,17 +187,25 @@ export const seedColumns = (settings: TableMakerSettings): ColumnDefinition[] =>
     });
 };
 
+/** Mirrors the PHP column types' editor values, so the submitted blob only changes with edits. */
 export const normalizeCellForEditor = (type: string | undefined, value: unknown): unknown => {
-    if (type === 'checkbox' || type === 'lightswitch') {
+    const input = columnTypeSettings(type)?.input;
+
+    if (input === 'checkbox' || input === 'lightswitch') {
         return isTruthyCell(value);
     }
 
-    if (type === 'date') {
+    if (input === 'date') {
         return normalizeDateForEditor(value);
     }
 
-    if (type === 'time') {
+    if (input === 'time') {
         return normalizeTimeForEditor(value);
+    }
+
+    // Custom cell editors can hold structured values, and unregistered types keep theirs.
+    if (isCustomCellType(type)) {
+        return value == null ? '' : value;
     }
 
     // Date/time picker payloads (objects) on the wrong column type → blank, not "[object Object]".
@@ -211,15 +219,11 @@ export const normalizeCellForEditor = (type: string | undefined, value: unknown)
 export const defaultCellValue = (column: ColumnDefinition | undefined): unknown => {
     const type = column?.type || 'singleline';
 
-    if (type === 'checkbox' || type === 'lightswitch') {
-        return false;
-    }
-
-    if (type === 'select') {
+    if (columnTypeHasOptions(type)) {
         return defaultSelectValue(column?.options);
     }
 
-    return '';
+    return columnTypeSettings(type)?.defaultValue ?? '';
 };
 
 export const seedContentRows = (
@@ -289,16 +293,18 @@ export const contentSchemaColumns = (
             next.width = column.width;
         }
 
-        if (column.type === 'select') {
+        const typeSettings = columnTypeSettings(column.type);
+
+        if (typeSettings?.hasOptions) {
             next.options = toPkSelectOptions(column.options);
         }
 
-        if (column.type === 'checkbox' || column.type === 'lightswitch') {
+        if (typeSettings?.input === 'checkbox' || typeSettings?.input === 'lightswitch') {
             next.thin = true;
         }
 
         // Visual weight for row-heading columns (still editable text, not kit static heading).
-        if (column.type === 'heading') {
+        if (typeSettings?.isRowHeading) {
             next.class = 'tm-row-heading';
         }
 
@@ -515,7 +521,7 @@ export const serializeValueBlob = (
         next.width = column.width;
         next.align = column.align || 'left';
 
-        if (craftType === 'select') {
+        if (columnTypeHasOptions(craftType)) {
             next.options = normalizeDropdownOptions(column.options);
         }
 
@@ -537,27 +543,17 @@ export const serializeValueBlob = (
         for (const column of columns) {
             const colKey = colKeyById.get(column._id) || column._id;
             const span = resolvedSpans?.[column._id] ?? 1;
-            let value = row[column._id];
 
             if (span > 1) {
                 outColspans[rowKey] = { ...outColspans[rowKey], [colKey]: span };
             }
 
-            if (span === 0) {
-                // Pasted content can land in hidden cells. The server clears them too.
-                value = emptyCellValue(column);
-            } else if (column.type === 'checkbox' || column.type === 'lightswitch') {
-                value = isTruthyCell(value);
-            } else if (column.type === 'date') {
-                value = normalizeDateForEditor(value);
-            } else if (column.type === 'time') {
-                value = normalizeTimeForEditor(value);
-            } else if (value == null || typeof value === 'object') {
-                // Never JSON-serialize leftover Date/object cells into the hidden blob.
-                value = '';
-            }
-
-            cells[colKey] = value;
+            // Pasted content can land in hidden cells, so clear them as the server does.
+            // Otherwise never JSON-serialize leftover Date/object cells into the hidden
+            // blob, except for custom cells that own structured values.
+            cells[colKey] = span === 0
+                ? emptyCellValue(column)
+                : normalizeCellForEditor(column.type, row[column._id]);
         }
 
         outRows[rowKey] = cells;

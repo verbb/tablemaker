@@ -1,3 +1,4 @@
+import type { ColumnTypeSettings } from './columnTypeMap.js';
 import type { DropdownOption } from './options.js';
 
 export type EditColumnsPosition = 'auto' | 'fieldHeader' | 'tableHeader';
@@ -39,6 +40,8 @@ export interface TableMakerSettings {
     columnSettings?: Record<string, unknown>;
     typeOptions?: Record<string, string>;
     typeLabels?: Record<string, string>;
+    /** How each registered column type is edited, keyed by handle. */
+    columnTypes?: Record<string, ColumnTypeSettings>;
     /** Whether the installed and enabled CKEditor plugin can edit rich-text cells. */
     ckeditorAvailable?: boolean;
     /** Whether rich-text cells use a focused dialog or an in-place editor. */

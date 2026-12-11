@@ -2,6 +2,7 @@
 namespace verbb\tablemaker\base;
 
 use verbb\tablemaker\TableMaker;
+use verbb\tablemaker\services\ColumnTypes;
 use verbb\tablemaker\web\assets\field\TableMakerAsset;
 
 use verbb\base\LogTrait;
@@ -34,6 +35,7 @@ trait PluginTrait
 
         return [
             'components' => [
+                'columnTypes' => ColumnTypes::class,
                 'vite' => [
                     'class' => VitePluginService::class,
                     'assetClass' => TableMakerAsset::class,
@@ -52,6 +54,11 @@ trait PluginTrait
 
     // Public Methods
     // =========================================================================
+
+    public function getColumnTypes(): ColumnTypes
+    {
+        return $this->get('columnTypes');
+    }
 
     public function getVite(): VitePluginService
     {

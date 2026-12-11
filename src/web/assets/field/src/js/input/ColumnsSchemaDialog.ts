@@ -5,6 +5,7 @@ import type {
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
 import type { ColumnDefinition } from './types.js';
+import { columnTypeHasOptions } from './columnTypeMap.js';
 import { DropdownOptionsDialog } from './DropdownOptionsDialog.js';
 import { normalizeDropdownOptions } from './options.js';
 import { columnTypeChoices, columnSchemaTableColumns, createColumn, defaultColumnType } from './shared.js';
@@ -179,7 +180,7 @@ export class ColumnsSchemaDialog {
     }
 
     private rowMenuItems(row: PkEditableTableRow): PkEditableTableRowMenuItem[] | null {
-        if (String(row.type) !== 'select') {
+        if (!columnTypeHasOptions(String(row.type))) {
             return null;
         }
 
@@ -229,7 +230,7 @@ export class ColumnsSchemaDialog {
                 width: row.width ?? '',
                 align: row.align || 'left',
                 type,
-                options: type === 'select'
+                options: columnTypeHasOptions(type)
                     ? normalizeDropdownOptions(row.options)
                     : [],
             };

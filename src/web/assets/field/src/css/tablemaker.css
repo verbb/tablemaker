@@ -121,6 +121,23 @@
     outline-offset: 1px;
 }
 
+/* Cell editors registered by other plugins and modules fill their slot. */
+.tm-custom-cell {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+}
+
+/* Values of unregistered column types stay visible but can't be edited. */
+.tm-custom-cell-unavailable {
+    overflow: hidden;
+    padding: var(--pk-spacing-2, 0.5rem) var(--pk-spacing-3, 0.75rem);
+    color: var(--pk-color-gray-550, #6b7785);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: not-allowed;
+}
+
 /* Opt-in inline editing deliberately lets the active row grow; only one cell
    receives an editor instance at a time. */
 .tm-richtext-inline-source,
