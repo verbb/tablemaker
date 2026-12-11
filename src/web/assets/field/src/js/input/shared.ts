@@ -1,4 +1,4 @@
-import type { ColumnDefinition, TableColumn, TableMakerSettings } from './types.js';
+import type { Colspans, ColumnDefinition, TableColumn, TableMakerSettings } from './types.js';
 import { craftTypeToPk } from './columnTypeMap.js';
 import { defaultSelectValue, normalizeDropdownOptions, toPkSelectOptions } from './options.js';
 import type {
@@ -345,11 +345,154 @@ export const reconstructContentRows = (
     return [];
 };
 
+const parseSpan = (value: unknown): number => {
+    if (typeof value === 'number') {
+        return Number.isInteger(value) ? value : 0;
+    }
+
+    return typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : 0;
+};
+
+/**
+ * Resolve one row's spans for every column, matching `TableValue::rowColspans()`:
+ * the span for a cell that starts one, `0` for a covered cell and `1` otherwise.
+ * Spans count forward from their first column and stop at the end of the row.
+ */
+export const resolveRowColspans = (columnIds: string[], rowSpans: unknown): Record<string, number> => {
+    const resolved: Record<string, number> = {};
+    const spans = rowSpans && typeof rowSpans === 'object' ? rowSpans as Record<string, unknown> : {};
+    let coveredUntil = -1;
+
+    columnIds.forEach((columnId, index) => {
+        if (index <= coveredUntil) {
+            resolved[columnId] = 0;
+            return;
+        }
+
+        const span = Math.min(parseSpan(spans[columnId]), columnIds.length - index);
+
+        if (span < 2) {
+            resolved[columnId] = 1;
+            return;
+        }
+
+        resolved[columnId] = span;
+        coveredUntil = index + span - 1;
+    });
+
+    return resolved;
+};
+
+/** Keep only valid spans of 2 or more, on rows and columns that still exist. */
+export const normalizeColspans = (colspans: unknown, columnIds: string[], rowIds: string[]): Colspans => {
+    const out: Colspans = {};
+
+    if (!colspans || typeof colspans !== 'object' || columnIds.length < 2) {
+        return out;
+    }
+
+    for (const rowId of rowIds) {
+        const rowSpans = (colspans as Record<string, unknown>)[rowId];
+
+        if (!rowSpans || typeof rowSpans !== 'object') {
+            continue;
+        }
+
+        const kept = Object.entries(resolveRowColspans(columnIds, rowSpans))
+            .filter(([, span]) => span > 1);
+
+        if (kept.length > 0) {
+            out[rowId] = Object.fromEntries(kept);
+        }
+    }
+
+    return out;
+};
+
+/**
+ * Carry spans across a column schema change. A span keeps its first column and
+ * shrinks to the columns it already covered that still follow it, so inserting,
+ * deleting or reordering columns never makes a span cover a different column.
+ */
+export const remapColspans = (colspans: Colspans, previousColumnIds: string[], columnIds: string[]): Colspans => {
+    const remapped: Record<string, Record<string, number>> = {};
+
+    for (const [rowId, rowSpans] of Object.entries(colspans)) {
+        const resolved = resolveRowColspans(previousColumnIds, rowSpans);
+
+        for (const [columnId, span] of Object.entries(resolved)) {
+            if (span < 2) {
+                continue;
+            }
+
+            const start = previousColumnIds.indexOf(columnId);
+            const covered = new Set(previousColumnIds.slice(start + 1, start + span));
+            const nextStart = columnIds.indexOf(columnId);
+
+            if (nextStart === -1) {
+                continue;
+            }
+
+            let nextSpan = 1;
+
+            while (nextStart + nextSpan < columnIds.length && covered.has(columnIds[nextStart + nextSpan])) {
+                nextSpan += 1;
+            }
+
+            if (nextSpan > 1) {
+                remapped[rowId] = { ...remapped[rowId], [columnId]: nextSpan };
+            }
+        }
+    }
+
+    return normalizeColspans(remapped, columnIds, Object.keys(remapped));
+};
+
+/** Whether a cell is hidden inside an earlier cell's span. */
+export const isCoveredCell = (colspans: Colspans, columnIds: string[], rowId: string, columnId: string): boolean => {
+    const rowSpans = colspans[rowId];
+
+    return Boolean(rowSpans) && resolveRowColspans(columnIds, rowSpans)[columnId] === 0;
+};
+
+const emptyCellValue = (column: ColumnDefinition): unknown => {
+    return column.type === 'checkbox' || column.type === 'lightswitch' ? false : '';
+};
+
+/** Clear covered cells, matching the server, so unmerging doesn't reveal stale content. */
+export const clearCoveredCells = (
+    columns: ColumnDefinition[],
+    contentRows: PkEditableTableRow[],
+    colspans: Colspans,
+): PkEditableTableRow[] => {
+    const columnIds = columns.map((column) => column._id);
+
+    return contentRows.map((row) => {
+        const rowSpans = colspans[String(row._id)];
+
+        if (!rowSpans) {
+            return row;
+        }
+
+        const resolved = resolveRowColspans(columnIds, rowSpans);
+        const next: PkEditableTableRow = { ...row };
+
+        for (const column of columns) {
+            if (resolved[column._id] === 0) {
+                next[column._id] = emptyCellValue(column);
+            }
+        }
+
+        return next;
+    });
+};
+
 export const serializeValueBlob = (
     columns: ColumnDefinition[],
     contentRows: PkEditableTableRow[],
     settings: TableMakerSettings,
     caption = '',
+    colspans: Colspans = {},
 ): string => {
     const outColumns: Record<string, TableColumn> = {};
     const usedColKeys = new Set<string>();
@@ -380,18 +523,30 @@ export const serializeValueBlob = (
     }
 
     const outRows: Record<string, Record<string, unknown>> = {};
+    const outColspans: Colspans = {};
     const usedRowKeys = new Set<string>();
     const reservedRowKeys = new Set(contentRows.map((row) => String(row._id)));
+    const columnIds = columns.map((column) => column._id);
 
     for (const row of contentRows) {
         const rowKey = ensurePrefixedKey(String(row._id), 'row', usedRowKeys, reservedRowKeys);
         const cells: Record<string, unknown> = {};
+        const rowSpans = colspans[String(row._id)];
+        const resolvedSpans = rowSpans ? resolveRowColspans(columnIds, rowSpans) : null;
 
         for (const column of columns) {
             const colKey = colKeyById.get(column._id) || column._id;
+            const span = resolvedSpans?.[column._id] ?? 1;
             let value = row[column._id];
 
-            if (column.type === 'checkbox' || column.type === 'lightswitch') {
+            if (span > 1) {
+                outColspans[rowKey] = { ...outColspans[rowKey], [colKey]: span };
+            }
+
+            if (span === 0) {
+                // Pasted content can land in hidden cells. The server clears them too.
+                value = emptyCellValue(column);
+            } else if (column.type === 'checkbox' || column.type === 'lightswitch') {
                 value = isTruthyCell(value);
             } else if (column.type === 'date') {
                 value = normalizeDateForEditor(value);
@@ -412,6 +567,11 @@ export const serializeValueBlob = (
         columns: outColumns,
         rows: outRows,
     };
+
+    // Only present when used, so the blob for a table without spans is unchanged (#63).
+    if (Object.keys(outColspans).length > 0) {
+        payload.colspans = outColspans;
+    }
 
     const trimmedCaption = String(caption ?? '').trim();
     if (trimmedCaption !== '') {

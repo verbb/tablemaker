@@ -340,6 +340,12 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     /** Placeholder for the caption input; empty by default (no placeholder shown). */
     public ?string $captionPlaceholder = null;
 
+    /**
+     * Whether editors can merge cells across columns (#63). Turning it off keeps
+     * existing spans, and editors can still unmerge them.
+     */
+    public bool $enableMergedCells = false;
+
     /** Column type handles editors may use. `*` means all built-in types (#53). */
     public mixed $allowedColumnTypes = '*';
 
@@ -672,6 +678,15 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                             return $data->caption !== '' ? $data->caption : null;
                         },
                     ],
+                    'colspans' => [
+                        'type' => Type::listOf(Type::listOf(Type::int())),
+                        'description' => 'How many columns each cell spans, aligned with `rows`. Cells covered by an earlier cell in the row are `0`.',
+                        'resolve' => static function($source) {
+                            $data = TableValue::normalize($source, false);
+
+                            return TableValue::colspansForGql($data->columnsArray(), $data->rowsArray(), $data->colspans);
+                        },
+                    ],
                     'table' => [
                         'type' => Type::string(),
                         'resolve' => static function($source) {
@@ -685,7 +700,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     }
 
     /**
-     * Mutation input mirrors the query shape: columns list + rows as [[String]] + optional caption.
+     * Mutation input mirrors the query shape: columns list + rows as [[String]] + optional caption and colspans.
      * `TableValue::normalize()` already upgrades positional lists to colN/rowN storage (#33).
      */
     public function getContentGqlMutationArgumentType(): Type|array
@@ -722,6 +737,8 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                 // Same [[String]] contract as the query resolver — order matches columns.
                 'rows' => Type::listOf(Type::listOf(Type::string())),
                 'caption' => Type::string(),
+                // Same shape as `rows`. Values below 2 (including covered `0` cells) are ignored.
+                'colspans' => Type::listOf(Type::listOf(Type::int())),
             ],
         ]));
     }
@@ -867,6 +884,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             }
         }
 
+        // Padding only adds rows and columns at the end, so spans stay valid. Check
+        // them against the editor's columns so the snapshot matches the browser.
+        $colspans = TableValue::normalizeColspans($data->colspans, $columns, $rows);
+
         // PHP and JavaScript spell some floats differently in JSON. Use the same
         // exact string for the initial form snapshot and the mounted editor.
         foreach ($rows as $rowId => $row) {
@@ -883,6 +904,8 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             'columns' => $columns,
             'rows' => $rows,
             'caption' => $caption,
+            'colspans' => $colspans,
+            'enableMergedCells' => $this->enableMergedCells,
             'enableCaption' => $this->enableCaption,
             'captionLabel' => $this->captionLabel
                 ? Craft::t('tablemaker', $this->captionLabel)
@@ -912,7 +935,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                 : Craft::t('tablemaker', 'Add a row'),
         ];
 
-        $valueBlob = $this->serializeEditorValue($columns, $rows, $caption);
+        $valueBlob = $this->serializeEditorValue($columns, $rows, $caption, $colspans);
 
         return $view->renderTemplate('tablemaker/_field/input', [
             'name' => $this->handle,
@@ -1206,7 +1229,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
      * @param array<string, array<string, mixed>> $columns
      * @param array<string, array<string, mixed>> $rows
      */
-    private function serializeEditorValue(array $columns, array $rows, string $caption): string
+    private function serializeEditorValue(array $columns, array $rows, string $caption, array $colspans = []): string
     {
         $editorColumns = [];
 
@@ -1257,6 +1280,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             'columns' => (object)$editorColumns,
             'rows' => (object)$editorRows,
         ];
+
+        if ($colspans !== []) {
+            $editorPayload['colspans'] = $colspans;
+        }
 
         $caption = trim($caption);
 

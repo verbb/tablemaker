@@ -19,10 +19,16 @@ export interface TableColumn {
     options?: unknown;
 }
 
+/** Cells spanning columns: `rowId => { columnId => span }`, spans of 2 or more only (#63). */
+export type Colspans = Record<string, Record<string, number>>;
+
 export interface TableMakerSettings {
     name: string;
     columns: Record<string, TableColumn>;
     rows: Record<string, Record<string, unknown>>;
+    colspans?: Colspans;
+    /** Whether editors can merge cells. Existing spans can always be removed. */
+    enableMergedCells?: boolean;
     /** Optional per-value table caption (#60). */
     caption?: string;
     /** When false, the caption CP input is hidden (stored caption still preserved). */

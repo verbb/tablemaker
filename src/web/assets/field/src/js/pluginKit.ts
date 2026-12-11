@@ -14,6 +14,7 @@ import {
     gear,
     plus,
     registerIcons,
+    table,
     trash,
     xmark,
 } from '@verbb/plugin-kit-icons';
@@ -25,6 +26,7 @@ registerIcons({
     ellipsis,
     gear,
     plus,
+    table,
     trash,
     xmark,
 });

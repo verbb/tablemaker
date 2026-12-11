@@ -46,6 +46,12 @@ class DualAccessMap implements ArrayAccess, IteratorAggregate, Countable, JsonSe
         return $out;
     }
 
+    /** Named keys in display order, without copying the entries. */
+    public function keys(): array
+    {
+        return $this->order;
+    }
+
     public function jsonSerialize(): mixed
     {
         return $this->all();

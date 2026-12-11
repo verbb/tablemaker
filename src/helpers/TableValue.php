@@ -77,18 +77,24 @@ class TableValue
         // unmarked keyed beta format used Craft's ambiguous shortcode encoding.
         $legacy = is_array($value['columns'] ?? null) && array_is_list($value['columns']);
         $jsonEncoded = !$fromRequest && ($value['cellEncoding'] ?? null) === 'json-v1';
-        $rows = self::canonicalizeRows(self::_restoreOrder($value['rows'] ?? [], $value['rowOrder'] ?? null), $columns, $fromRequest || $legacy || $jsonEncoded, $columnKeys, $jsonEncoded);
+        $rowKeys = [];
+        $rows = self::canonicalizeRows(self::_restoreOrder($value['rows'] ?? [], $value['rowOrder'] ?? null), $columns, $fromRequest || $legacy || $jsonEncoded, $columnKeys, $jsonEncoded, $rowKeys);
         $caption = self::normalizeCaption($value['caption'] ?? '');
 
-        return new TableMakerData($columns, $rows, $caption);
+        // Spans follow the submitted row/column keys, so keyed CP values and
+        // positional GraphQL lists both resolve to the canonical IDs (#63).
+        $colspans = self::normalizeColspans($value['colspans'] ?? null, $columns, $rows, $columnKeys, $rowKeys);
+        $rows = self::clearCoveredCells($columns, $rows, $colspans);
+
+        return new TableMakerData($columns, $rows, $caption, $colspans);
     }
 
     /**
      * @param array<string, array<string, mixed>> $columns
      * @param array<string, array<string, mixed>> $rows
-     * @return array{columns: array<string, array<string, mixed>>, rows: array<string, array<string, mixed>>, columnOrder: list<string>, rowOrder: list<string>, cellEncoding: string, caption?: string}
+     * @return array{columns: array<string, array<string, mixed>>, rows: array<string, array<string, mixed>>, columnOrder: list<string>, rowOrder: list<string>, cellEncoding: string, colspans?: array<string, array<string, int>>, caption?: string}
      */
-    public static function toStorage(array $columns, array $rows, string $caption = ''): array
+    public static function toStorage(array $columns, array $rows, string $caption = '', array $colspans = []): array
     {
         $outColumns = [];
         $outRows = [];
@@ -131,6 +137,12 @@ class TableValue
             $outRows[(string)$rowId] = $cells;
         }
 
+        // Re-check spans against the final columns and rows, since PHP callers can
+        // change either after the value was normalized. Empty cells are already
+        // in their stored form, so covered cells can be cleared after serializing.
+        $colspans = self::normalizeColspans($colspans, $outColumns, $outRows);
+        $outRows = self::clearCoveredCells($outColumns, $outRows, $colspans);
+
         $out = [
             'columns' => $outColumns,
             'rows' => $outRows,
@@ -140,6 +152,11 @@ class TableValue
             'rowOrder' => array_keys($outRows),
             'cellEncoding' => 'json-v1',
         ];
+
+        // Optional like the caption, so tables without spans keep their stored shape.
+        if ($colspans !== []) {
+            $out['colspans'] = $colspans;
+        }
 
         // Caption remains optional in stored values.
         $caption = self::normalizeCaption($caption);
@@ -162,6 +179,8 @@ class TableValue
      * @param array<string, array<string, mixed>> $columns
      * @param array<string, array<string, mixed>> $rows
      * @param array<string, mixed> $attributes Attributes for the root `<table>` only (#4).
+     *
+     * Body cells can span columns through `$colspans` (#63). Column headings never span.
      */
     public static function renderHtml(
         array $columns,
@@ -169,6 +188,7 @@ class TableValue
         array $attributes = [],
         string $caption = '',
         ?int $siteId = null,
+        array $colspans = [],
     ): string {
         $caption = self::normalizeCaption($caption);
         $inner = '';
@@ -189,27 +209,37 @@ class TableValue
         }
 
         $inner .= '<thead><tr>' . $body . '</tr></thead><tbody>';
+        $columnIds = array_map('strval', array_keys($columns));
 
-        foreach ($rows as $row) {
+        foreach ($rows as $rowId => $row) {
             if (!is_array($row)) {
                 continue;
             }
 
             $inner .= '<tr>';
+            $rowSpans = isset($colspans[$rowId]) ? self::rowColspans($columnIds, $colspans[$rowId]) : [];
 
             foreach ($columns as $colId => $column) {
+                $span = $rowSpans[$colId] ?? 1;
+
+                // Covered cells are part of an earlier cell's colspan.
+                if ($span === 0) {
+                    continue;
+                }
+
                 $type = self::normalizeType($column['type'] ?? 'singleline');
                 $align = self::normalizeAlignment($column['align'] ?? '');
                 $alignAttr = $align !== ''
                     ? ' align="' . $align . '" style="text-align: ' . $align . ';"'
                     : '';
+                $spanAttr = $span > 1 ? ' colspan="' . $span . '"' : '';
                 $cellHtml = self::renderCellHtml($type, $row[$colId] ?? null, $siteId);
 
                 // Craft Table “Row heading” parity — body cell as <th scope="row"> (#6).
                 if ($type === 'heading') {
-                    $inner .= '<th scope="row"' . $alignAttr . '>' . $cellHtml . '</th>';
+                    $inner .= '<th scope="row"' . $spanAttr . $alignAttr . '>' . $cellHtml . '</th>';
                 } else {
-                    $inner .= '<td' . $alignAttr . '>' . $cellHtml . '</td>';
+                    $inner .= '<td' . $spanAttr . $alignAttr . '>' . $cellHtml . '</td>';
                 }
             }
 
@@ -569,6 +599,133 @@ class TableValue
     }
 
     /**
+     * GraphQL `[[Int]]` aligned with {@see rowsForGql()}: each cell's colspan,
+     * with `0` for cells covered by an earlier cell in the same row.
+     */
+    public static function colspansForGql(array $columns, array $rows, array $colspans): array
+    {
+        $columnIds = array_map('strval', array_keys($columns));
+        $out = [];
+
+        foreach ($rows as $rowId => $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $out[] = array_values(self::rowColspans($columnIds, $colspans[$rowId] ?? null));
+        }
+
+        return $out;
+    }
+
+    /**
+     * Canonical colspans: `rowId => [colId => span]` for spans of two or more.
+     *
+     * A span is anchored on its first column and counts forward in the current
+     * column order. Spans are clamped to the end of the row, and spans starting
+     * inside an earlier span or on unknown rows and columns are dropped.
+     * `$columnKeys` and `$rowKeys` map canonical IDs to the submitted keys, which
+     * lets positional (GraphQL) spans line up with renamed rows and columns.
+     */
+    public static function normalizeColspans(mixed $colspans, array $columns, array $rows, array $columnKeys = [], array $rowKeys = []): array
+    {
+        if (!is_array($colspans) || $colspans === [] || count($columns) < 2) {
+            return [];
+        }
+
+        $columnIds = array_map('strval', array_keys($columns));
+        $out = [];
+
+        foreach (array_keys($rows) as $rowId) {
+            $rowId = (string)$rowId;
+            $rowSpans = $colspans[$rowKeys[$rowId] ?? $rowId] ?? null;
+
+            if (!is_array($rowSpans) || $rowSpans === []) {
+                continue;
+            }
+
+            $spans = array_filter(self::rowColspans($columnIds, $rowSpans, $columnKeys), static fn(int $span) => $span > 1);
+
+            if ($spans !== []) {
+                $out[$rowId] = $spans;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Resolve one row's spans for every column: the span for a cell that starts
+     * one, `0` for a covered cell and `1` otherwise. `$columnIds` are in display order.
+     */
+    public static function rowColspans(array $columnIds, mixed $rowSpans, array $columnKeys = []): array
+    {
+        $out = array_fill_keys($columnIds, 1);
+
+        if (!is_array($rowSpans) || $rowSpans === []) {
+            return $out;
+        }
+
+        $count = count($columnIds);
+        $coveredUntil = -1;
+
+        foreach (array_values($columnIds) as $index => $colId) {
+            if ($index <= $coveredUntil) {
+                $out[$colId] = 0;
+
+                continue;
+            }
+
+            $span = $rowSpans[$columnKeys[$colId] ?? $colId] ?? null;
+            $span = is_int($span) || is_string($span) ? filter_var($span, FILTER_VALIDATE_INT) : false;
+
+            if ($span === false || $span < 2) {
+                continue;
+            }
+
+            $span = min($span, $count - $index);
+
+            if ($span < 2) {
+                continue;
+            }
+
+            $out[$colId] = $span;
+            $coveredUntil = $index + $span - 1;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Empty the cells covered by a span. Their content can't be seen or edited, so
+     * keeping it would only surface in templates that read `rows` directly.
+     * Expects canonical spans from {@see normalizeColspans()}.
+     */
+    public static function clearCoveredCells(array $columns, array $rows, array $colspans): array
+    {
+        if ($colspans === []) {
+            return $rows;
+        }
+
+        $columnIds = array_map('strval', array_keys($columns));
+
+        foreach ($colspans as $rowId => $rowSpans) {
+            if (!isset($rows[$rowId]) || !is_array($rows[$rowId])) {
+                continue;
+            }
+
+            foreach (self::rowColspans($columnIds, $rowSpans) as $colId => $span) {
+                if ($span === 0) {
+                    $type = self::normalizeType($columns[$colId]['type'] ?? 'singleline');
+                    $rows[$rowId][$colId] = in_array($type, ['checkbox', 'lightswitch'], true) ? false : null;
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
      * Coerce column types that are not in the field’s allowlist to its first type.
      * Existing columns keep a grandfathered type only when their stable ID and
      * normalized type both match the persisted value.
@@ -706,7 +863,7 @@ class TableValue
      * @param array<string, array<string, mixed>> $columns
      * @return array<string, array<string, mixed>>
      */
-    private static function canonicalizeRows(mixed $rows, array $columns, bool $fromRequest, array $columnKeys, bool $jsonEncoded = false): array
+    private static function canonicalizeRows(mixed $rows, array $columns, bool $fromRequest, array $columnKeys, bool $jsonEncoded = false, array &$rowKeys = []): array
     {
         if (!is_array($rows) || $rows === []) {
             return [];
@@ -762,6 +919,7 @@ class TableValue
 
             $out[$rowId] = $cells;
             $usedKeys[$rowId] = true;
+            $rowKeys[$rowId] = $key;
             $index++;
         }
 

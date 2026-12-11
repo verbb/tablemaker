@@ -96,6 +96,13 @@
     }) }}
 </div>
 
+{{ forms.lightswitchField({
+    label: 'Enable Merged Cells' | t('tablemaker'),
+    instructions: 'Whether editors can merge cells so that one cell spans several columns.' | t('tablemaker'),
+    name: 'enableMergedCells',
+    on: settings.enableMergedCells,
+}) }}
+
 {% set allowedValues = field.allowedColumnTypes ?? '*' %}
 {% if allowedValues is same as([]) %}
     {% set allowedValues = '*' %}

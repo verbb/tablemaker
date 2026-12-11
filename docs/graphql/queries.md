@@ -16,6 +16,7 @@ query PricingTable($id: [QueryArgument]) {
                 caption
                 columns { type heading width align options { label value } }
                 rows
+                colspans
                 table
             }
         }
@@ -29,7 +30,7 @@ Send variables separately:
 { "id": 123 }
 ```
 
-`rows` is returned as a positional string matrix, and a rich-text cell is returned as a sanitised HTML string. `table` contains generated HTML with ordinary values encoded and rich-text cells sanitised. Query `columns` and `rows` instead when the client should build its own markup.
+`rows` is returned as a positional string matrix, and a rich-text cell is returned as a sanitised HTML string. `colspans` has the same shape as `rows` and gives the number of columns each cell spans, with `0` for a cell covered by an earlier cell in its row. `table` contains generated HTML with ordinary values encoded and rich-text cells sanitised. Query `columns` and `rows` instead when the client should build its own markup.
 
 A response has the following shape:
 
@@ -44,6 +45,7 @@ A response has the following shape:
                     { "type": "singleline", "heading": "Price", "width": "", "align": "", "options": [] }
                 ],
                 "rows": [["Basic", "$9"], ["Pro", "$29"]],
+                "colspans": [[1, 1], [1, 1]],
                 "table": "<table><caption>Pricing</caption><thead><tr><th align=\"left\" style=\"text-align: left;\">Plan</th><th align=\"left\" style=\"text-align: left;\">Price</th></tr></thead><tbody><tr><th scope=\"row\">Basic</th><td>$9</td></tr><tr><th scope=\"row\">Pro</th><td>$29</td></tr></tbody></table>"
             }
         }

@@ -10,19 +10,27 @@ import {
     getCustomCellSlotName,
     type PkEditableTable,
     type PkEditableTableRow,
+    type PkEditableTableRowMenuItem,
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
-import type { ColumnDefinition } from './types.js';
+import type { Colspans, ColumnDefinition } from './types.js';
 import {
+    clearCoveredCells,
     contentNewRowDefaults,
     contentSchemaColumns,
+    isCoveredCell,
+    normalizeColspans,
     parseJson,
     reconstructContentRows,
+    remapColspans,
     seedColumns,
     seedContentRows,
     serializeValueBlob,
 } from './shared.js';
 import type { TableMakerSettings } from './types.js';
+
+const MERGE_CELLS_ACTION = 'tablemaker-merge-cells';
+const UNMERGE_CELLS_ACTION = 'tablemaker-unmerge-cells';
 
 export class TableMakerInput {
     private readonly root: HTMLElement;
@@ -30,7 +38,9 @@ export class TableMakerInput {
     private readonly hiddenInput: HTMLInputElement | null;
     private schemaDialog: import('./ColumnsSchemaDialog.js').ColumnsSchemaDialog | null = null;
     private richTextDialog: import('./RichTextCellDialog.js').RichTextCellDialog | null = null;
+    private mergeCellsDialog: import('./MergeCellsDialog.js').MergeCellsDialog | null = null;
     private columnsEditorOpen = false;
+    private mergeCellsOpen = false;
     private richTextEditorOpen = false;
     private inlineRichTextEditor: import('./RichTextCellDialog.js').CraftCkeditorInstance | null = null;
     private inlineRichTextHost: HTMLElement | null = null;
@@ -43,6 +53,8 @@ export class TableMakerInput {
 
     private columns: ColumnDefinition[] = [];
     private contentRows: PkEditableTableRow[] = [];
+    /** Cells spanning columns, keyed by content row `_id` and column `_id` (#63). */
+    private colspans: Colspans = {};
     private caption = '';
     private rowsTable: PkEditableTable | null = null;
     private captionInput: (HTMLElement & { value: string }) | null = null;
@@ -120,6 +132,7 @@ export class TableMakerInput {
 
         this.columns = seedColumns(this.settings);
         this.contentRows = seedContentRows(this.settings, this.columns);
+        this.colspans = normalizeColspans(this.settings.colspans, this.columnIds(), this.rowIds());
         this.caption = String(this.settings.caption ?? '').trim();
         this.render();
         this.syncValueBlob();
@@ -269,10 +282,20 @@ export class TableMakerInput {
         table.allowInsert = true;
         table.addRowLabel = this.settings.addRowLabel || Craft.t('tablemaker', 'Add a row');
         table.newRowDefaults = contentNewRowDefaults(this.columns);
+        // Covered cells render as an inert slotted placeholder (see mountCoveredCells).
+        table.modifyColumn = (row, columnName) => isCoveredCell(this.colspans, this.columnIds(), String(row._id ?? ''), columnName)
+            ? { type: 'custom' }
+            : null;
+        table.getRowMenuItems = (row) => this.rowMenuItems(String(row._id ?? ''));
+        table.addEventListener('pk-row-menu-select', ((event: CustomEvent<{ row: PkEditableTableRow; action: string }>) => {
+            void this.handleRowMenuAction(String(event.detail?.row?._id ?? ''), event.detail?.action);
+        }) as EventListener);
         this.applyRowBounds(table);
         table.addEventListener('pk-change', ((event: CustomEvent<{ rows: PkEditableTableRow[] }>) => {
             // Content edits only — schema is applied in batches from the modal Done path.
             this.contentRows = reconstructContentRows(this.columns, event.detail?.rows ?? []);
+            // Deleted rows take their spans with them.
+            this.colspans = normalizeColspans(this.colspans, this.columnIds(), this.rowIds());
             table.rows = this.contentRows;
             this.applyRowBounds(table);
             this.mountRichTextCells(table);
@@ -329,8 +352,10 @@ export class TableMakerInput {
                 return;
             }
 
+            const previousColumnIds = this.columnIds();
             this.columns = result.columns;
-            this.contentRows = reconstructContentRows(this.columns, this.contentRows);
+            this.colspans = remapColspans(this.colspans, previousColumnIds, this.columnIds());
+            this.contentRows = clearCoveredCells(this.columns, reconstructContentRows(this.columns, this.contentRows), this.colspans);
             this.applyContentSchema();
             this.syncValueBlob();
         } finally {
@@ -350,8 +375,114 @@ export class TableMakerInput {
         this.mountRichTextCells(this.rowsTable);
     }
 
+    private columnIds(): string[] {
+        return this.columns.map((column) => column._id);
+    }
+
+    private rowIds(): string[] {
+        return this.contentRows.map((row) => String(row._id ?? ''));
+    }
+
+    /** Merging needs the field setting; unmerging stays available for existing spans. */
+    private rowMenuItems(rowId: string): PkEditableTableRowMenuItem[] {
+        if (this.columns.length < 2) {
+            return [];
+        }
+
+        if (this.settings.enableMergedCells) {
+            return [{ label: Craft.t('tablemaker', 'Merge cells'), action: MERGE_CELLS_ACTION, icon: 'table' }];
+        }
+
+        return this.colspans[rowId]
+            ? [{ label: Craft.t('tablemaker', 'Unmerge cells'), action: UNMERGE_CELLS_ACTION, icon: 'table' }]
+            : [];
+    }
+
+    private async handleRowMenuAction(rowId: string, action: string | undefined): Promise<void> {
+        if (this.hiddenInput?.disabled || !this.contentRows.some((row) => String(row._id) === rowId)) {
+            return;
+        }
+
+        if (action === UNMERGE_CELLS_ACTION) {
+            this.applyRowColspans(rowId, {});
+            return;
+        }
+
+        if (action !== MERGE_CELLS_ACTION || this.mergeCellsOpen) {
+            return;
+        }
+
+        this.mergeCellsOpen = true;
+
+        try {
+            // A cell being edited inline may end up covered, so commit it first.
+            await this.closeInlineRichTextEditor(true);
+
+            if (!this.mergeCellsDialog) {
+                const [{ MergeCellsDialog }] = await Promise.all([
+                    import('./MergeCellsDialog.js'),
+                    import('@verbb/plugin-kit-web/components/dialog/pk-dialog.js'),
+                ]);
+                await customElements.whenDefined('pk-dialog');
+                this.mergeCellsDialog = new MergeCellsDialog();
+            }
+
+            const result = await this.mergeCellsDialog.open(this.columns, this.colspans[rowId]);
+
+            if (result) {
+                this.applyRowColspans(rowId, result);
+            }
+        } finally {
+            this.mergeCellsOpen = false;
+        }
+    }
+
+    private applyRowColspans(rowId: string, rowSpans: Record<string, number>): void {
+        const next: Colspans = { ...this.colspans, [rowId]: rowSpans };
+        this.colspans = normalizeColspans(next, this.columnIds(), this.rowIds());
+        this.contentRows = clearCoveredCells(this.columns, this.contentRows, this.colspans);
+
+        if (this.rowsTable) {
+            // Spans are read through modifyColumn, so a new rows array re-renders every cell.
+            this.rowsTable.rows = this.contentRows;
+            this.mountRichTextCells(this.rowsTable);
+        }
+
+        this.syncValueBlob();
+    }
+
+    /** Fill covered cells' custom slots with a placeholder pointing back to the merged cell. */
+    private mountCoveredCells(table: PkEditableTable): void {
+        table.querySelectorAll('[data-tablemaker-covered-cell]').forEach((element) => element.remove());
+
+        const columnIds = this.columnIds();
+
+        for (const row of this.contentRows) {
+            const rowId = String(row._id ?? '');
+
+            if (!this.colspans[rowId]) {
+                continue;
+            }
+
+            for (const columnId of columnIds) {
+                if (!isCoveredCell(this.colspans, columnIds, rowId, columnId)) {
+                    continue;
+                }
+
+                const placeholder = document.createElement('div');
+                placeholder.dataset.tablemakerCoveredCell = '';
+                placeholder.className = 'tm-covered-cell';
+                placeholder.slot = getCustomCellSlotName(rowId, columnId);
+                placeholder.textContent = Craft.t('tablemaker', 'Merged');
+                table.appendChild(placeholder);
+            }
+        }
+    }
+
     /** Project compact cell triggers into Plugin Kit's custom-cell slots. */
     private mountRichTextCells(table: PkEditableTable): void {
+        this.mountCoveredCells(table);
+
         if (this.inlineRichTextEditor || this.inlineRichTextOpening) {
             return;
         }
@@ -364,11 +495,17 @@ export class TableMakerInput {
         }
 
         const richColumns = this.columns.filter((column) => column.type === 'richtext');
+        const columnIds = this.columnIds();
 
         for (const row of this.contentRows) {
             const rowId = String(row._id ?? '');
 
             for (const column of richColumns) {
+                // A covered cell's slot holds the merged placeholder instead.
+                if (isCoveredCell(this.colspans, columnIds, rowId, column._id)) {
+                    continue;
+                }
+
                 const value = String(row[column._id] ?? '');
                 const preview = this.richTextPreview(value);
                 const emptyLabel = Craft.t('tablemaker', 'Add rich text');
@@ -675,6 +812,7 @@ export class TableMakerInput {
             this.contentRows,
             this.settings,
             this.caption,
+            this.colspans,
         );
     }
 }

@@ -164,6 +164,25 @@
     background: var(--pk-color-slate-50, rgba(96, 125, 159, 0.05));
 }
 
+/* A cell covered by a merged cell to its left (#63). The kit has no colspan, so
+   the covered cell stays in the grid as an inert, muted placeholder. */
+.tm-covered-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--pk-spacing-1, 0.25rem);
+    padding: var(--pk-spacing-2, 0.5rem) var(--pk-spacing-3, 0.75rem);
+    background: var(--pk-color-slate-50, rgba(96, 125, 159, 0.05));
+    color: var(--pk-input-placeholder-color, var(--pk-color-gray-400, #7b8793));
+    font-size: var(--pk-font-size-sm, 13px);
+    font-style: italic;
+    user-select: none;
+}
+
+.tm-covered-cell::before {
+    content: '\2190' / '';
+    font-style: normal;
+}
+
 /* Schema editor needs room for heading + width + align + type + actions. */
 .tm-columns-schema-dialog {
     --pk-dialog-max-width: calc(32rem + 200px);

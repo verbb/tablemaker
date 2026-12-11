@@ -61,3 +61,24 @@ Loop through `columns` and `rows` when different column types require different 
 Twig escapes cell values by default. Table Maker sanitises a `richtext` cell against its limited allowlist, so it can be rendered with `raw` as shown. If a project intentionally stores markup in any other text cell, sanitise it against a project-defined allowlist before applying `raw`; do not render editor input as unrestricted HTML.
 
 Match each cell to its column key when building custom markup so headings and values stay paired after columns are reordered.
+
+## Output Merged Cells
+
+When the field has **Enable Merged Cells** turned on, a cell can span several columns. The generated `table` adds a `colspan` attribute to that cell and leaves out the cells it covers. Covered cells stay in `rows` with an empty value, so existing loops keep their shape.
+
+In custom markup, call `colspan()` with a row key and a column key. It returns the number of columns the cell spans, or `0` when an earlier cell in the same row covers it. Positional indexes work as well, such as `colspan(loop.parent.loop.index0, loop.index0)`.
+
+```twig
+{% for rowId, row in entry.pricingTable.rows %}
+    <tr>
+        {% for columnId, column in entry.pricingTable.columns %}
+            {% set span = entry.pricingTable.colspan(rowId, columnId) %}
+            {% if span %}
+                <td{% if span > 1 %} colspan="{{ span }}"{% endif %}>{{ row[columnId] }}</td>
+            {% endif %}
+        {% endfor %}
+    </tr>
+{% endfor %}
+```
+
+`colspans` holds every merged cell as row keys mapped to column keys and spans, such as `{ row1: { col1: 2 } }`. Column headings never span.

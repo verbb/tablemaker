@@ -31,6 +31,8 @@ The input type is generated from the field handle as `<handle>_TableMakerInput`.
 }
 ```
 
+To merge cells, add `colspans` in the same positional shape as `rows`, such as `[[1, 1], [2, 0]]` to make a row's first cell span both columns. Values below 2 are ignored, so a queried `colspans` matrix can be sent back unchanged. Covered cells are saved empty.
+
 Verify the saved entry in the Control Panel after first enabling mutations. Column and row order is positional, and Table Maker assigns its stable storage keys on save.
 
 ## Input Types
@@ -39,7 +41,7 @@ Each Table Maker field has its own input types, named from its handle. For `pric
 
 | Input Type | Fields |
 | --- | --- |
-| `{fieldHandle}_TableMakerInput` | `columns` (`[{fieldHandle}_TableMakerInput_column]`), `rows` (`[[String]]`) and `caption` (`String`). |
+| `{fieldHandle}_TableMakerInput` | `columns` (`[{fieldHandle}_TableMakerInput_column]`), `rows` (`[[String]]`), `caption` (`String`) and `colspans` (`[[Int]]`). |
 | `{fieldHandle}_TableMakerInput_column` | `type`, `heading`, `width` and `align` (all `String`), and `options` (`[{fieldHandle}_TableMakerInput_column_option]`). |
 | `{fieldHandle}_TableMakerInput_column_option` | `label` and `value` (both `String`), and `default` (`Boolean`). |
 

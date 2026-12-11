@@ -17,6 +17,14 @@ The table’s caption, or null when it’s blank.
 :::
 
 ::: reference
+#### `colspans`
+
+**Type:** `[[Int]]`
+
+The number of columns each cell spans, in the same shape as `rows`. A merged cell has its span, a cell covered by an earlier cell in its row is `0`, and every other cell is `1`.
+:::
+
+::: reference
 #### `columns`
 
 **Type:** `[{fieldHandle}_TableMakerField_column]`

@@ -20,6 +20,7 @@ use Twig\Markup;
  * Public `$columns` / `$rows` are DualAccessMap so Twig can use either named
  * `colN`/`rowN` keys or legacy positional indexes (`columns[loop.index0]`).
  * Each row is a TableRow, which outputs current URLs for rich-text element links.
+ * Cells spanning columns live in `$colspans`, so the row shape stays unchanged.
  */
 class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
 {
@@ -32,16 +33,19 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
     public string $caption = '';
     /** Owning element site used to resolve Craft reference tags at render time. */
     public ?int $siteId = null;
+    /** Body cells spanning columns, as `rowId => [colId => span]` (#63). */
+    public array $colspans = [];
 
 
     // Public Methods
     // =========================================================================
 
-    public function __construct(array|DualAccessMap $columns = [], array|DualAccessMap $rows = [], string $caption = '')
+    public function __construct(array|DualAccessMap $columns = [], array|DualAccessMap $rows = [], string $caption = '', array $colspans = [])
     {
         $this->columns = $this->_wrapColumns($columns);
         $this->rows = $this->_wrapRows($rows);
         $this->caption = $caption;
+        $this->colspans = $colspans;
     }
 
     /**
@@ -60,6 +64,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             $attrs,
             $this->caption,
             $this->siteId,
+            $this->colspans,
         ));
     }
 
@@ -69,9 +74,26 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         return $this->getTable($attributes);
     }
 
+    /**
+     * Twig `value.colspan(rowId, columnId)`: how many columns a cell spans, or `0`
+     * when an earlier cell in the row covers it. Accepts named or positional IDs.
+     */
+    public function colspan(string|int $rowId, string|int $columnId): int
+    {
+        $rowKey = $this->_resolveKey($this->rows, $rowId);
+        $columnKey = $this->_resolveKey($this->columns, $columnId);
+
+        if ($rowKey === null || $columnKey === null || !isset($this->colspans[$rowKey])) {
+            return 1;
+        }
+
+        // Resolve against the current columns, which callers can change after normalizing.
+        return TableValue::rowColspans($this->columns->keys(), $this->colspans[$rowKey])[$columnKey] ?? 1;
+    }
+
     public function __isset(string $name): bool
     {
-        return in_array($name, ['columns', 'rows', 'caption', 'table'], true);
+        return in_array($name, ['columns', 'rows', 'caption', 'colspans', 'table'], true);
     }
 
     public function __get(string $name): mixed
@@ -80,6 +102,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             'columns' => $this->columns,
             'rows' => $this->rows,
             'caption' => $this->caption,
+            'colspans' => $this->colspans,
             'table' => $this->getTable(),
             default => null,
         };
@@ -103,6 +126,8 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             $this->rows = $this->_wrapRows($value);
         } elseif ($offset === 'caption') {
             $this->caption = trim((string)$value);
+        } elseif ($offset === 'colspans' && is_array($value)) {
+            $this->colspans = $value;
         }
     }
 
@@ -114,6 +139,8 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             $this->rows = new DualAccessMap();
         } elseif ($offset === 'caption') {
             $this->caption = '';
+        } elseif ($offset === 'colspans') {
+            $this->colspans = [];
         }
     }
 
@@ -135,7 +162,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
     /** Persistable payload — never includes derived `table` HTML. */
     public function toStorage(): array
     {
-        return TableValue::toStorage($this->columns->all(), $this->_rowsAsStorage(), $this->caption);
+        return TableValue::toStorage($this->columns->all(), $this->_rowsAsStorage(), $this->caption, $this->colspans);
     }
 
     public function columnsArray(): array
@@ -165,6 +192,17 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         }
 
         return $out;
+    }
+
+    private function _resolveKey(DualAccessMap $map, string|int $offset): ?string
+    {
+        $keys = $map->keys();
+
+        if (is_int($offset) || ctype_digit($offset)) {
+            return $keys[(int)$offset] ?? null;
+        }
+
+        return in_array($offset, $keys, true) ? $offset : null;
     }
 
     private function _wrapColumns(array|DualAccessMap $columns): DualAccessMap
