@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed an error when saving a Table Maker field’s settings while CKEditor isn’t installed.
+
 ## 5.2.1 - 2026-12-05
 
 ### Fixed

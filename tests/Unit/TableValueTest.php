@@ -8,7 +8,9 @@ use craft\elements\GlobalSet;
 use craft\fieldlayoutelements\CustomField;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
+use craft\helpers\Html;
 use craft\helpers\StringHelper;
+use craft\web\View;
 use verbb\tablemaker\fields\TableMakerField;
 use verbb\tablemaker\helpers\TableValue;
 use verbb\tablemaker\models\DualAccessMap;
@@ -642,6 +644,50 @@ describe('Table Maker Craft lifecycle', function() {
         expect($html)->toContain('value="richtext"')
             ->and($html)->toContain('disabled')
             ->and($html)->toContain('name="allowedColumnTypes[]"');
+    });
+
+    it('saves settings posted from the namespaced field settings form while CKEditor is unavailable', function() {
+        Tests\Support\CpRequestContext::activate('settings/fields');
+        $field = new TableMakerField([
+            'name' => 'Code rich table',
+            'handle' => 'codeRichTable',
+            'richTextToolbar' => ['code'],
+            'allowedColumnTypes' => ['richtext'],
+        ]);
+        $typeId = Html::id(TableMakerField::class);
+
+        // Render through Craft's own wrapper, which namespaces the settings under `types[...]`.
+        $html = Craft::$app->getView()->renderTemplate('settings/fields/_type-settings.twig', [
+            'field' => $field,
+            'namespace' => 'types[' . $typeId . ']',
+        ], View::TEMPLATE_MODE_CP);
+
+        $pairs = [];
+        preg_match_all('/<input\b[^>]*>/', $html, $inputs);
+
+        foreach ($inputs[0] as $input) {
+            $attributes = Html::parseTagAttributes($input);
+
+            if (($attributes['type'] ?? null) === 'hidden' && isset($attributes['name'])) {
+                $pairs[] = rawurlencode($attributes['name']) . '=' . rawurlencode((string)($attributes['value'] ?? ''));
+            }
+        }
+
+        parse_str(implode('&', $pairs), $post);
+        $settings = $post['types'][$typeId];
+
+        $saved = Craft::$app->getFields()->createField([
+            'type' => TableMakerField::class,
+            'name' => 'Code rich table',
+            'handle' => 'codeRichTable',
+            'settings' => $settings,
+        ]);
+
+        expect(array_keys($post))->toBe(['types'])
+            ->and($settings)->not->toHaveKey('types')
+            ->and($saved)->toBeInstanceOf(TableMakerField::class)
+            ->and($saved->richTextToolbar)->toBe(['code'])
+            ->and($saved->allowedColumnTypes)->toBe(['richtext']);
     });
 
     it('rejects oversized request shapes before canonical expansion', function() {

@@ -56,9 +56,9 @@
     }) }}
 {% else %}
     {# Keep the saved toolbar while CKEditor is unavailable, including an empty one. #}
-    <input type="hidden" name="{{ 'richTextToolbar' | namespaceInputName }}" value="">
+    <input type="hidden" name="richTextToolbar" value="">
     {% for item in richTextToolbar %}
-        <input type="hidden" name="{{ 'richTextToolbar[]' | namespaceInputName }}" value="{{ item }}">
+        <input type="hidden" name="richTextToolbar[]" value="{{ item }}">
     {% endfor %}
 {% endif %}
 
@@ -109,7 +109,7 @@
     showAllOption: true,
 }) }}
 {% for type in unavailableAllowedColumnTypes %}
-    <input type="hidden" name="{{ 'allowedColumnTypes[]' | namespaceInputName }}" value="{{ type }}">
+    <input type="hidden" name="allowedColumnTypes[]" value="{{ type }}">
 {% endfor %}
 
 {{ forms.textField({
