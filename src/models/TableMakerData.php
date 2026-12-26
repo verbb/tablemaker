@@ -35,6 +35,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
     public ?int $siteId = null;
     /** Body cells spanning columns, as `rowId => [colId => span]` (#63). */
     public array $colspans = [];
+    private ?NormalizedCells $_normalizedCells = null;
     /** The columns that the spans were set for, and the spans themselves. */
     private ?array $_spanColumnIds = null;
     private array $_spans = [];
@@ -49,13 +50,15 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         $this->rows = $this->_wrapRows($rows);
         $this->caption = $caption;
         $this->colspans = $colspans;
+        $this->_normalizedCells = new NormalizedCells();
         $this->colspansArray();
     }
 
     public function __wakeup(): void
     {
-        // Tables cached by earlier versions hold rows linked to the table itself.
+        // Tables cached by earlier versions hold rows linked to the table itself, and have no normalized cells.
         $this->rows = $this->_wrapRows($this->rows);
+        $this->_normalizedCells ??= new NormalizedCells();
         $this->colspansArray();
     }
 
@@ -200,6 +203,15 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         return $this->colspansArray() === [] ? 4 : 5;
     }
 
+    /**
+     * Whether there's nothing to save. Column definitions, blank rows and captions
+     * are authored data even without populated cells.
+     */
+    public function isEmpty(): bool
+    {
+        return count($this->columns) === 0 && count($this->rows) === 0 && $this->caption === '';
+    }
+
     /** Persistable payload — never includes derived `table` HTML. */
     public function toStorage(): array
     {
@@ -243,6 +255,37 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         $this->_spans = $this->colspans;
 
         return $this->colspans;
+    }
+
+    /** Remember the table, with its cells as their column types returned them. */
+    public function markNormalized(): void
+    {
+        $this->_normalizedCells = new NormalizedCells($this->columnsArray(), $this->rowsArray(), $this->caption, $this->colspansArray());
+    }
+
+    /** Whether PHP has changed the table since `markNormalized()`. */
+    public function isModified(): bool
+    {
+        return (bool)$this->_normalizedCells?->differs($this->columnsArray(), $this->rowsArray(), $this->caption, $this->colspansArray());
+    }
+
+    /**
+     * Whether a cell is still what its column type returned. That can be invalid text
+     * the type kept for `validateValue()` to report, so it mustn't be converted again.
+     */
+    public function isNormalizedCell(string $rowId, string $colId, string $type, mixed $value): bool
+    {
+        return (bool)$this->_normalizedCells?->matches($rowId, $colId, $type, $value);
+    }
+
+    /** A separate table with the same content, so changing one leaves the other as it was. */
+    public function copy(): static
+    {
+        $copy = clone $this;
+        $copy->columns = new DualAccessMap($this->columnsArray());
+        $copy->rows = $copy->_wrapRows($this->rowsArray());
+
+        return $copy;
     }
 
     public function columnsArray(): array

@@ -3,7 +3,9 @@ namespace verbb\tablemaker\helpers;
 
 use verbb\tablemaker\TableMaker;
 use verbb\tablemaker\base\ColumnTypeInterface;
+use verbb\tablemaker\columntypes\Dropdown;
 use verbb\tablemaker\columntypes\Missing;
+use verbb\tablemaker\columntypes\SingleLineText;
 use verbb\tablemaker\fields\TableMakerField;
 use verbb\tablemaker\models\DualAccessMap;
 use verbb\tablemaker\models\TableMakerData;
@@ -13,6 +15,8 @@ use craft\helpers\DateTimeHelper;
 use craft\helpers\Html;
 use craft\helpers\HtmlPurifier;
 use craft\helpers\Json;
+use craft\helpers\StringHelper;
+
 use HTMLPurifier as BasePurifier;
 use HTMLPurifier_Config;
 use DateTime;
@@ -95,7 +99,8 @@ class TableValue
         $legacy = is_array($value['columns'] ?? null) && array_is_list($value['columns']);
         $jsonEncoded = !$fromRequest && ($value['cellEncoding'] ?? null) === 'json-v1';
         $rowKeys = [];
-        $rows = self::canonicalizeRows(self::_restoreOrder($value['rows'] ?? [], $value['rowOrder'] ?? null), $columns, $fromRequest || $legacy || $jsonEncoded, $columnKeys, $jsonEncoded, $rowKeys);
+        $decodeShortcodes = !$fromRequest && !$legacy && !$jsonEncoded;
+        $rows = self::canonicalizeRows(self::_restoreOrder($value['rows'] ?? [], $value['rowOrder'] ?? null), $columns, $fromRequest, $columnKeys, $jsonEncoded, $rowKeys, $decodeShortcodes);
         $caption = self::normalizeCaption($value['caption'] ?? '');
 
         // Spans follow the submitted row/column keys, so keyed CP values and
@@ -103,7 +108,10 @@ class TableValue
         $colspans = self::normalizeColspans($value['colspans'] ?? null, $columns, $rows, $columnKeys, $rowKeys);
         $rows = self::clearCoveredCells($columns, $rows, $colspans);
 
-        return new TableMakerData($columns, $rows, $caption, $colspans);
+        $data = new TableMakerData($columns, $rows, $caption, $colspans);
+        $data->markNormalized();
+
+        return $data;
     }
 
     /**
@@ -390,15 +398,33 @@ class TableValue
     {
         $value = self::columnType($type)->serializeValue($value);
 
-        // Explicit JSON string encoding preserves literal shortcodes/backslashes
-        // and every Unicode character, including on databases without mb4 support.
-        return is_string($value) ? Json::encode($value, 0) : $value;
+        if (!is_string($value)) {
+            return $value;
+        }
+
+        // Explicit JSON string encoding preserves literal shortcodes and backslashes.
+        // Slashes and Unicode stay readable, so Craft's Find and Replace utility and
+        // content queries match them. Databases without mb4 support need Unicode escaped.
+        $flags = JSON_UNESCAPED_SLASHES | (Craft::$app->getDb()->getSupportsMb4() ? JSON_UNESCAPED_UNICODE : 0);
+
+        return Json::encode($value, $flags);
     }
 
+    /**
+     * Clean up a cell held in memory, such as one set from PHP. It goes through its
+     * stored form, since the type may already have converted it from the request.
+     */
+    public static function cleanCell(string $type, mixed $value): mixed
+    {
+        $columnType = self::columnType($type);
+
+        return $columnType->normalizeValue($columnType->serializeValue($value));
+    }
+
+    /** Validate a cell held in memory. */
     public static function validateCell(string $type, mixed $value, ?string &$error = null): bool
     {
         $columnType = self::columnType($type);
-        $value = $columnType->normalizeValue($value, true);
 
         if ($value === null || $value === '') {
             return true;
@@ -817,7 +843,7 @@ class TableValue
      * @param array<string, array<string, mixed>> $columns
      * @return array<string, array<string, mixed>>
      */
-    private static function canonicalizeRows(mixed $rows, array $columns, bool $fromRequest, array $columnKeys, bool $jsonEncoded = false, array &$rowKeys = []): array
+    private static function canonicalizeRows(mixed $rows, array $columns, bool $fromRequest, array $columnKeys, bool $jsonEncoded = false, array &$rowKeys = [], bool $decodeShortcodes = false): array
     {
         if (!is_array($rows) || $rows === []) {
             return [];
@@ -868,6 +894,15 @@ class TableValue
                 }
 
                 $type = $columns[$colId]['type'] ?? 'singleline';
+
+                if ($decodeShortcodes && is_string($raw)) {
+                    $columnType = self::columnType($type);
+
+                    if ($columnType instanceof SingleLineText || $columnType instanceof Dropdown) {
+                        $raw = StringHelper::unescapeShortcodes(StringHelper::shortcodesToEmoji($raw));
+                    }
+                }
+
                 $cells[$colId] = self::normalizeCell($type, $raw, $fromRequest);
             }
 

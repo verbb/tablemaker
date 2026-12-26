@@ -5,12 +5,21 @@
 ### Changed
 - Updated Plugin Kit to 2.6.1 and the frontend build toolchain to Vite 8.3.8.
 - Improved the performance of loading, saving and outputting tables with rich-text cells.
+- Number cells are now text inputs, without step buttons or arrow-key steps, and numbers can be typed with the user’s own separators or a currency symbol.
+- Custom column types now only get `$fromRequest` as `true` for values from the control panel or a GraphQL mutation, as documented, and not for plain lists set from PHP. Types that worked around this need the workaround removed.
+- Encoding `rows` as JSON now gives the same values as looping over them. Use `rowsArray()` for the stored values, including the reference markers in rich-text element links.
+- An empty table is now stored as nothing, and `serializeValue()` returns `null` for it.
+- The editor now stops at Table Maker’s own limits of 1,000 rows and 100 columns when a field has no lower maximum.
 
 ### Fixed
 - Fixed table rows on screen not matching the saved rows after dragging a row.
+- Fixed tables on an entry’s other sites being replaced with older content when only another field was changed.
+- Fixed drafts losing their whole table when an autosave went over the maximum table size. They now keep the last saved table, and can’t be published until the table fits.
 - Fixed dates and times saved in Table Maker 5.0 changing to a different day or being cleared when an entry was saved in another language.
+- Fixed tables losing column types and text after using “Copy value from site” when the field’s column types are restricted.
 - Fixed tables showing another table’s rows, or older ones, after pressing Back in Chrome or Edge, and saving them with the next edit.
 - Fixed tables being saved empty when set from another table’s `columns` and `rows` in PHP or Twig.
+- Fixed changes to a duplicated entry’s table also affecting other copies made from the same entry in PHP.
 - Fixed a fatal error when comparing two table values in PHP or Twig.
 - Fixed inline rich-text edits being lost when the table was changed afterwards.
 - Fixed text just typed in an inline rich-text cell being lost when applying a draft, closing Preview, or saving with some keyboard layouts.
@@ -31,6 +40,7 @@
 - Fixed query parameters being renamed or dropped from element links in rich-text cells.
 - Fixed Craft reference tags not resolving when used as link addresses in rich-text cells.
 - Fixed rich-text links showing an internal marker in their address when their link type is no longer registered.
+- Fixed rich-text element links outputting their old URL and reference marker when rows are encoded as JSON.
 - Fixed rich-text cells being edited left to right on Arabic, Hebrew, Persian and Urdu sites.
 - Fixed rich-text cells overlapping the rows below them in Firefox.
 - Fixed long rich-text cells being cut off in revisions and read-only fields.
@@ -47,9 +57,12 @@
 - Fixed entries failing to save after a checkbox or lightswitch column was changed to Number.
 - Fixed cells saying “true” or “false” after a checkbox or lightswitch column was changed to a text column.
 - Fixed text in Number columns, such as formatted numbers pasted from a spreadsheet, looking blank.
+- Fixed numbers typed with separators or currency symbols being saved as blank in Firefox.
+- Fixed numbers changing when scrolling over a focused Number cell in Chrome, or when clicking a Number cell in a narrow column.
 - Fixed rows pasted into Time and Dropdown cells overwriting dates in another column.
 - Fixed rows not being pasted into Time cells in Firefox, or Date and Time cells in Safari.
 - Fixed typing a time such as “2:30 PM”, or a dropdown option with a space in its name, choosing a different option.
+- Fixed times in the user’s own format being saved 12 hours out, or left blank, when they’re pasted or their column is changed to Time.
 - Fixed Time and Dropdown cells keeping their list open after tabbing out of them.
 - Fixed the calendar in date cells ignoring a user’s **Week Start Day** preference.
 - Fixed Color cells cutting off the last digit of a pasted color that starts with `#`.
@@ -60,9 +73,13 @@
 - Fixed a draft being created when opening an entry whose table contained a line separator character.
 - Fixed rows not being draggable after their Matrix block was moved.
 - Fixed merged cells missing from table values output as JSON.
+- Fixed the GraphQL `default` field returning `null` for dropdown options that aren’t the default.
 - Fixed text next to a merged cell being deleted when columns are changed from PHP.
 - Fixed search keywords for rich-text cells running words from separate paragraphs, lines and list items together.
+- Fixed `:empty:` and `:notempty:` queries giving wrong results for entries with an empty table. Run `resave/entries` to include tables that are already saved.
+- Fixed Craft’s Find and Replace utility skipping table cells containing slashes, accents or other non-ASCII characters. Run `resave/entries` to include tables that are already saved.
 - Fixed Craft’s `defineKeywords` field event not firing for Table Maker fields.
+- Fixed custom column types converting stored cell values again each time a table was loaded or saved.
 - Fixed a custom column type’s options being deleted when a table was saved while the type wasn’t registered.
 - Fixed new rows ignoring a custom column type’s default value when the type has options.
 - Fixed new rows showing a custom column type’s stored default instead of its editor value.
@@ -70,6 +87,8 @@
 - Fixed custom column editors appearing more than once in a cell when they set a value while rendering.
 - Fixed new columns changing to rich text when a field only allowed rich text and CKEditor was unavailable.
 - Fixed the **Rich Text Link Types** setting being reset when a field was saved while CKEditor was unavailable.
+- Fixed rich-text link types and toolbar buttons going back to their defaults when every option was unchecked.
+- Fixed width and alignment controls disappearing from fields that were last saved before Table Maker 4.0.15 or 5.0.4.
 - Fixed most table cells, and the caption, having no accessible name.
 - Fixed the field’s name, instructions and errors not being connected to the table for screen readers.
 - Fixed the table editor not using translations for **Configure**, **Merge cells** and its other text.

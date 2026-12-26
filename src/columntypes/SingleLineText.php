@@ -4,7 +4,6 @@ namespace verbb\tablemaker\columntypes;
 use verbb\tablemaker\base\ColumnType;
 
 use Craft;
-use craft\helpers\StringHelper;
 
 class SingleLineText extends ColumnType
 {
@@ -37,10 +36,6 @@ class SingleLineText extends ColumnType
         }
 
         $value = (string)$value;
-
-        if (!$fromRequest) {
-            $value = StringHelper::unescapeShortcodes(StringHelper::shortcodesToEmoji($value));
-        }
 
         // StringHelper::convertLineBreaks requires Craft 5.9; retain the
         // same Unicode normalization on the supported Craft 5.6 baseline.

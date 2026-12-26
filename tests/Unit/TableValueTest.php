@@ -321,21 +321,54 @@ describe('TableValue normalize + storage', function() {
         }
     });
 
-    it('stores new literal text without shortcode or backslash collisions', function() {
-        $cells = [':smile:', '\\:smile\\:', ':smile:smile:', '😄', '𠀀', '"quoted"', '\\folder\\file'];
+    it('stores slashes and Unicode as written, so Craft’s Find and Replace can match them', function() {
+        $db = Craft::$app->getDb();
+        $supportsMb4 = $db->getSupportsMb4();
+        $db->setSupportsMb4(true);
+
+        try {
+            $cells = ['https://old.example/pricing', 'Café – €9', '東京 🎉'];
+            $data = TableValue::normalize([
+                'columns' => [['heading' => 'Text', 'type' => 'singleline']],
+                'rows' => array_map(static fn(string $cell) => [$cell], $cells),
+            ], true);
+            $stored = $data->toStorage();
+
+            expect(array_column($stored['rows'], 'col0'))->toBe(array_map(static fn(string $cell) => '"' . $cell . '"', $cells));
+            expect(array_column(TableValue::normalize($stored)->rowsArray(), 'col0'))->toBe($cells);
+
+            // Cells saved before the change hold escaped slashes and characters.
+            $stored['rows'] = array_map(static fn(string $cell) => ['col0' => json_encode($cell)], $cells);
+            expect(array_column(TableValue::normalize($stored)->rowsArray(), 'col0'))->toBe($cells);
+        } finally {
+            $db->setSupportsMb4($supportsMb4);
+        }
+    });
+
+    it('stores new literal text without shortcode or backslash collisions', function(bool $mb4) {
+        $db = Craft::$app->getDb();
+        $supportsMb4 = $db->getSupportsMb4();
+        $db->setSupportsMb4($mb4);
+        $cells = [':smile:', '\\:smile\\:', ':smile:smile:', 'https://a.example/b', '😄', '𠀀', '"quoted"', '\\folder\\file'];
         $data = TableValue::normalize([
             'columns' => [['heading' => 'Text', 'type' => 'singleline']],
             'rows' => array_map(static fn(string $cell) => [$cell], $cells),
         ], true);
-        for ($save = 0; $save < 3; $save++) {
-            $stored = $data->toStorage();
-            foreach ($stored['rows'] as $row) {
-                expect(preg_match('/[^\x00-\x7f]/', $row['col0']))->toBe(0);
+        try {
+            for ($save = 0; $save < 3; $save++) {
+                $stored = $data->toStorage();
+                foreach ($stored['rows'] as $row) {
+                    // Four-byte characters can't be stored as they are without mb4 support.
+                    expect($mb4 || !preg_match('/[^\x00-\x7f]/', $row['col0']))->toBeTrue();
+                    expect($row['col0'])->not->toContain('\/');
+                }
+                $data = TableValue::normalize($stored);
+                expect(array_column($data->rowsArray(), 'col0'))->toBe($cells);
             }
-            $data = TableValue::normalize($stored);
-            expect(array_column($data->rowsArray(), 'col0'))->toBe($cells);
+        } finally {
+            $db->setSupportsMb4($supportsMb4);
         }
-    });
+    })->with(['with mb4 support' => [true], 'without mb4 support' => [false]]);
 
     it('does not decode storage markers supplied as editor input', function() {
         $data = TableValue::normalize([
@@ -659,7 +692,8 @@ describe('Table Maker Craft lifecycle', function() {
         expect(TableMakerField::normalizeRichTextLinkTypesSetting(null))->toBe('*')
             ->and(TableMakerField::normalizeRichTextLinkTypesSetting(['entry', 'category', 'asset']))->toBe('*')
             ->and(TableMakerField::normalizeRichTextLinkTypesSetting(['entry', 'unsupported']))->toBe(['entry'])
-            ->and(TableMakerField::normalizeRichTextLinkTypesSetting([]))->toBe([]);
+            ->and(TableMakerField::normalizeRichTextLinkTypesSetting([]))->toBe([])
+            ->and(TableMakerField::normalizeRichTextLinkTypesSetting(''))->toBe([]);
     });
 
     it('normalizes the rich text toolbar into known items in toolbar order', function() {

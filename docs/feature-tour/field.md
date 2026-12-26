@@ -30,7 +30,7 @@ Use **Allowed Column Types** to limit the choices in **Configure**. For this sch
 
 Set **Min Rows**, **Max Rows**, **Min Columns** or **Max Columns** when the design requires bounds. For example, a minimum of two columns keeps a plan name and price together, while a maximum of four prevents a comparison table from growing too wide. **Add Row Label** lets you give the add action a name suited to the content, such as “Add a plan”.
 
-Tables keep at least one column, so **Max Columns** must be at least 1 when set. Leave a maximum blank for no upper limit. A table can have no content rows; use **Min Rows** when rows are required.
+Tables keep at least one column, so **Max Columns** must be at least 1 when set. Leave a maximum blank to allow any size up to Table Maker's own limits of 1,000 rows, 100 columns and 50,000 cells. A table can have no content rows; use **Min Rows** when rows are required.
 
 ### Column Types
 

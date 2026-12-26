@@ -78,7 +78,10 @@ export const craftFirstDayOfWeek = (): string => {
     return ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][Number(day ?? NaN)] ?? 'auto';
 };
 
-/** pk-time-picker options use `HH:MM` — accept ISO times and Craft time strings. */
+/** AM/PM words without the dots, spaces and capitals that differ between apps. */
+const normalizeDayPeriod = (value: unknown): string => String(value ?? '').replace(/[\s.\u200e\u200f]/g, '').toLowerCase();
+
+/** pk-time-picker options use `HH:MM` — accept ISO times and times in the user's own format. */
 export const normalizeTimeForEditor = (value: unknown): string => {
     if (value == null || value === '') {
         return '';
@@ -102,29 +105,48 @@ export const normalizeTimeForEditor = (value: unknown): string => {
         return `${isoTime[1]}:${isoTime[2]}`;
     }
 
-    // Spreadsheet/Craft text can use a 12-hour clock; keep its meridiem before
-    // converting to the canonical 24-hour value submitted by the editor.
-    const clockTime = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])\.?m\.?$/i.exec(raw);
+    // Craft's PHP-style format, such as `g:i A`, `H.i` or `H \h i`, without its escaped letters.
+    const options = typeof Craft !== 'undefined' ? Craft.timepickerOptions : undefined;
+    const format = String(options?.timeFormat ?? '');
+    const separator = (/[GHgh](.*?)i/.exec(format)?.[1] ?? ':').replace(/\\/g, '').trim();
+    const ownSeparator = separator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') || ':';
+    const separators = `(?::|${ownSeparator})`;
+    // Text such as `24.12.2026` carries on after the minutes, so it isn't a time.
+    const notMore = ownSeparator === ':' ? '(?!\\d)' : `(?!(?:${ownSeparator})?\\d)`;
+    const clockTime = new RegExp(
+        `^(\\D*)(\\d{1,2})\\s*${separators}\\s*(\\d{2})(?:${separators}\\d{2})?${notMore}([^]*)$`, 'i',
+    ).exec(raw);
 
-    if (clockTime) {
-        const hours = Number(clockTime[1]);
-        const minutes = Number(clockTime[2]);
-
-        if (hours < 1 || hours > 12 || minutes > 59) {
-            return '';
-        }
-
-        const canonicalHours = hours % 12 + (clockTime[3].toLowerCase() === 'p' ? 12 : 0);
-        return `${String(canonicalHours).padStart(2, '0')}:${clockTime[2]}`;
-    }
-
-    const hm = /^(\d{1,2}):(\d{2})/.exec(raw);
-
-    if (!hm) {
+    if (!clockTime) {
         return '';
     }
 
-    return `${hm[1].padStart(2, '0')}:${hm[2]}`;
+    const [, before, hour, minute, after] = clockTime;
+    const hours = Number(hour);
+    const is12Hour = /[gh]/.test(format.replace(/\\./g, ''));
+    // On a 12-hour clock, more text can follow the word, as in `9:30 AM EST`.
+    const firstWord = is12Hour ? after.trim().split(/[^\p{L}\p{M}.]+/u)[0] : '';
+    const periods = (normalizeDayPeriod(before) ? [before] : [after, firstWord]).map((word) => normalizeDayPeriod(word));
+    const isPeriod = (names: unknown[]) => periods.some((word) => word && names.some((name) => normalizeDayPeriod(name) === word));
+    const isAm = isPeriod(['am', options?.lang?.am]);
+    const isPm = isPeriod(['pm', options?.lang?.pm]);
+
+    // Spreadsheet/Craft text can use a 12-hour clock; keep its meridiem before
+    // converting to the canonical 24-hour value submitted by the editor.
+    if (isAm || isPm) {
+        if (hours < 1 || hours > 12 || Number(minute) > 59) {
+            return '';
+        }
+
+        return `${String(hours % 12 + (isPm ? 12 : 0)).padStart(2, '0')}:${minute}`;
+    }
+
+    // For users with a 12-hour clock, an unknown word could mean either half of the day.
+    if (normalizeDayPeriod(before) || (is12Hour && hours <= 12 && /^\p{L}/u.test(periods[0]))) {
+        return '';
+    }
+
+    return `${hour.padStart(2, '0')}:${minute}`;
 };
 
 export const ensurePrefixedKey = (id: string | undefined, prefix: string, used: Set<string>, reserved = used): string => {
@@ -197,6 +219,39 @@ export const seedColumns = (settings: TableMakerSettings): ColumnDefinition[] =>
 /** Whether a native number input can show a value. It shows anything else as blank. */
 export const isNumberInputValue = (value: unknown): boolean => value == null || value === ''
     || (/^-?(\d+|\d*\.\d+)(e[+-]?\d+)?$/i.test(String(value)) && Number.isFinite(Number(value)));
+
+/**
+ * Read a typed number written in the user's format, such as `1,234.50` or `$45`.
+ * Plain numbers keep their exact digits, and anything unclear is left for the
+ * server to refuse.
+ */
+export const parseTypedNumber = (value: unknown, { decimal = '.', thousands = ',' }: { decimal?: string; thousands?: string } = {}): unknown => {
+    const text = String(value ?? '').trim();
+    const escape = (symbol: string): string => symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const number = text
+        .replace(/\u2212/g, '-')
+        .replace(/^([-+]?)\p{Sc}\s*/u, '$1')
+        .replace(/\s*\p{Sc}$/u, '');
+
+    // A saved number is always shown with a point, so `1.234` can't mean 1234 in any language.
+    if (/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(number)) {
+        // With a symbol it was typed, not saved, so `€1.234` could be either.
+        const unclear = thousands === '.' && /^[-+]?[1-9]\d{0,2}\.\d{3}$/.test(number);
+
+        return number === text || unclear ? value : number;
+    }
+
+    const group = `(${escape(thousands)}|[\\s'’])`;
+    const match = number.match(new RegExp(
+        `^([-+]?)(\\d+|[1-9]\\d{0,2}${group}(?:\\d{2,3}\\3)*\\d{3})(?:${escape(decimal)}(\\d+))?$`,
+    ));
+
+    if (!match) {
+        return value;
+    }
+
+    return `${match[1].replace('+', '')}${match[2].replace(/\D/g, '')}${match[4] ? `.${match[4]}` : ''}`;
+};
 
 /** Mirrors the PHP column types' editor values, so the submitted blob only changes with edits. */
 export const normalizeCellForEditor = (type: string | undefined, value: unknown): unknown => {

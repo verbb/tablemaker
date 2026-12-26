@@ -4,7 +4,6 @@ namespace verbb\tablemaker\columntypes;
 use verbb\tablemaker\base\ColumnType;
 
 use Craft;
-use craft\helpers\StringHelper;
 
 use Stringable;
 
@@ -57,14 +56,7 @@ class Dropdown extends ColumnType
             return (string)$value;
         }
 
-        if (is_array($value) || is_object($value)) {
-            return '';
-        }
-
-        // Dropdown values are escaped on storage too; decode without trimming
-        // so the saved value still matches the option's exact identifier.
-        return is_string($value) && !$fromRequest
-            ? StringHelper::unescapeShortcodes(StringHelper::shortcodesToEmoji($value))
-            : $value;
+        // Leave text untrimmed so it still matches the option's exact identifier.
+        return is_array($value) || is_object($value) ? '' : $value;
     }
 }

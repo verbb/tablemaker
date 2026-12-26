@@ -33,7 +33,9 @@ $storedValue = $table->toStorage();
 
 The arrays use `colN` and `rowN` keys. Match cells to their column keys instead of assuming that a numeric suffix is its current position. Generated `table` HTML is derived from the value and is not included in storage.
 
-Use `rowsArray()` for readable cell values. `toStorage()` returns persistence data: its string cells are JSON-encoded and identified by `cellEncoding: json-v1`, preserving literal shortcodes, backslashes and Unicode characters. Pass the complete stored value through the field's normalisation before reading or editing its cells; do not submit encoded storage rows as editor or GraphQL input.
+After changing a table in PHP, pass it back to `$entry->setFieldValue()` before saving.
+
+Use `rowsArray()` for readable cell values. Element links in its rich-text cells keep the reference Craft needs to update them, so use it when code reads rows and saves them again. Looping over `rows`, or encoding it as JSON, gives each link's current URL instead. `toStorage()` returns persistence data: its string cells are JSON-encoded and identified by `cellEncoding: json-v1`, preserving literal shortcodes, backslashes and Unicode characters. Pass the complete stored value through the field's normalisation before reading or editing its cells; do not submit encoded storage rows as editor or GraphQL input.
 
 ### Removed Field Settings
 

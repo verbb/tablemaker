@@ -209,8 +209,13 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
 
         // The setting did not exist before 5.1.x, so missing values inherit the
         // complete set while an explicitly empty checkbox list disables them all.
-        if ($value === null || $value === '' || $value === '*') {
+        if ($value === null || $value === '*') {
             return '*';
+        }
+
+        // An unchecked checkbox select posts an empty string.
+        if ($value === '') {
+            return [];
         }
 
         if (!is_array($value)) {
@@ -325,9 +330,9 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     public string $editColumnsPosition = self::EDIT_COLUMNS_POSITION_AUTO;
     public string $richTextEditingMode = self::RICH_TEXT_EDITING_MODE_MODAL;
     /** Craft element types offered alongside the standard URL link input. */
-    public mixed $richTextLinkTypes = '*';
+    public array|string|null $richTextLinkTypes = '*';
     /** Formatting buttons shown in rich-text cell editors (#84). */
-    public mixed $richTextToolbar = self::RICH_TEXT_TOOLBAR_DEFAULT;
+    public array|string|null $richTextToolbar = self::RICH_TEXT_TOOLBAR_DEFAULT;
     public ?string $rowsAddRowLabel = null;
 
     /**
@@ -373,6 +378,18 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             $config['rowsInstructions'],
         );
 
+        // An empty selection is stored as an empty string.
+        foreach (['richTextLinkTypes', 'richTextToolbar'] as $setting) {
+            if (($config[$setting] ?? null) === '') {
+                $config[$setting] = [];
+            }
+        }
+
+        // Fields saved before these settings existed always showed both columns.
+        if (!empty($config['id'])) {
+            $config += ['enableWidthColumn' => true, 'enableAlignmentColumn' => true];
+        }
+
         parent::__construct($config);
     }
 
@@ -383,6 +400,13 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         // Checkbox select with “All” stores `*`; legacy null/empty means the same.
         if ($this->allowedColumnTypes === null || $this->allowedColumnTypes === '' || $this->allowedColumnTypes === []) {
             $settings['allowedColumnTypes'] = '*';
+        }
+
+        // Project config drops empty arrays, which would bring the defaults back.
+        foreach (['richTextLinkTypes', 'richTextToolbar'] as $setting) {
+            if ($settings[$setting] === []) {
+                $settings[$setting] = '';
+            }
         }
 
         return $settings;
@@ -441,7 +465,16 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     public function normalizeValue(mixed $value, ?ElementInterface $element): mixed
     {
         if (is_array($value) && isset($value[self::REJECTED_ERRORS_KEY]) && is_array($value[self::REJECTED_ERRORS_KEY])) {
-            return new RejectedTableData($value[self::REJECTED_ERRORS_KEY]);
+            $errors = $value[self::REJECTED_ERRORS_KEY];
+            unset($value[self::REJECTED_ERRORS_KEY]);
+
+            return new RejectedTableData($errors, $value === [] ? null : $this->normalizeValue($value, $element));
+        }
+
+        // Craft sets a clone of this value on duplicates, drafts and revisions. A clone shares its
+        // rows and columns with the original, so give each element a table of its own.
+        if ($value instanceof TableMakerData) {
+            $value = $value->copy();
         }
 
         if ($site = $element?->siteId ? Craft::$app->getSites()->getSiteById($element->siteId, true) : null) {
@@ -464,7 +497,8 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         }
 
         if (is_array($value) && ($errors = $this->_requestSizeErrors($value)) !== []) {
-            return new RejectedTableData($errors);
+            // Hold on to the saved table, so a draft save can't replace it with nothing.
+            return new RejectedTableData($errors, $this->_persistedValue($element));
         }
 
         $allowedColumnTypes = self::normalizeAllowedColumnTypesSetting($this->allowedColumnTypes);
@@ -481,11 +515,17 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             }
         }
 
+        $existingColumns = $this->_persistedValue($element)?->columnsArray() ?? [];
+
+        if (is_array($allowedColumnTypes) && $allowedColumnTypes !== []) {
+            $existingColumns = $this->_withCopiedColumns($existingColumns, $value, $allowedColumnTypes, $element);
+        }
+
         $data = TableValue::normalize(
             $value,
             true,
             $allowedColumnTypes === '*' ? null : $allowedColumnTypes,
-            $this->_persistedColumns($element),
+            $existingColumns,
         );
 
         if ($data) {
@@ -498,12 +538,17 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     public function serializeValue(mixed $value, ?ElementInterface $element): mixed
     {
         if ($value instanceof RejectedTableData) {
-            return [self::REJECTED_ERRORS_KEY => $value->validationErrors()];
+            // Keep the errors beside the saved table. Craft doesn't submit the table again after an autosave,
+            // so without them the draft could be published with the edit missing and nothing to say so.
+            $saved = $value->savedData?->isEmpty() === false ? $value->savedData->toStorage() : [];
+
+            return $saved + [self::REJECTED_ERRORS_KEY => $value->validationErrors()];
         }
 
         $data = TableValue::normalize($value, true);
 
-        return $data?->toStorage() ?? ['columns' => [], 'rows' => []];
+        // Craft's “:empty:” queries only match a field with nothing stored.
+        return $data === null || $data->isEmpty() ? null : $data->toStorage();
     }
 
     /**
@@ -531,13 +576,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             return false;
         }
 
-        // Craft omits empty fields on an element's first save. Column definitions,
-        // blank rows and captions are authored data even without populated cells.
-        return $data === null || (
-            count($data->columns) === 0
-            && count($data->rows) === 0
-            && $data->caption === ''
-        );
+        return $data === null || $data->isEmpty();
     }
 
     public function getElementValidationRules(): array
@@ -595,7 +634,15 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         foreach ($rows as $rowId => $row) {
             foreach ($data->columnsArray() as $colId => $column) {
                 $type = TableValue::normalizeType($column['type'] ?? 'singleline');
-                $cell = TableValue::normalizeCell($type, $row[$colId] ?? '', true);
+                $cell = $row[$colId] ?? '';
+
+                if ($cell === '') {
+                    // A blank cell has nothing to convert, and its type may only expect its own values.
+                    $cell = TableValue::normalizeCell($type, '', true);
+                } elseif (!$data->isNormalizedCell($rowId, $colId, $type, $cell)) {
+                    $cell = TableValue::cleanCell($type, $cell);
+                }
+
                 $rows[$rowId][$colId] = $cell;
 
                 if (!TableValue::validateCell($type, $cell, $error)) {
@@ -604,9 +651,17 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             }
         }
 
+        // The element usually holds this object already. Setting it again would mark an untouched table as changed,
+        // and Craft would copy it over newer tables on the element's other sites. PHP can also change it in place.
+        $changed = $data !== $value || $data->isModified();
+
         // Keep type-specific cleanup without changing multiline whitespace or option IDs.
         $data['rows'] = $rows;
-        $element->setFieldValue($this->handle, $data);
+        $data->markNormalized();
+
+        if ($changed) {
+            $element->setFieldValue($this->handle, $data);
+        }
     }
 
     public function getSettingsHtml(): ?string
@@ -641,7 +696,11 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                 'fields' => [
                     'label' => Type::string(),
                     'value' => Type::string(),
-                    'default' => Type::boolean(),
+                    'default' => [
+                        'type' => Type::boolean(),
+                        // Stored options only include `default` when it's on.
+                        'resolve' => static fn(array $option): bool => !empty($option['default']),
+                    ],
                 ],
             ]));
 
@@ -942,9 +1001,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             'enableAlignmentColumn' => $this->enableAlignmentColumn,
             'editColumnsPosition' => self::normalizeEditColumnsPosition($this->editColumnsPosition),
             'minRows' => $this->minRows,
-            'maxRows' => $this->maxRows,
+            // Stop at the largest table a save accepts, so the editor can't build one that's refused.
+            'maxRows' => min($this->maxRows ?? self::MAX_REQUEST_ROWS, self::MAX_REQUEST_ROWS),
             'minColumns' => $this->minColumns,
-            'maxColumns' => $this->maxColumns,
+            'maxColumns' => min($this->maxColumns ?? self::MAX_REQUEST_COLUMNS, self::MAX_REQUEST_COLUMNS),
             'addRowLabel' => $this->rowsAddRowLabel
                 ? Craft::t('tablemaker', $this->rowsAddRowLabel)
                 : Craft::t('tablemaker', 'Add a row'),
@@ -967,41 +1027,90 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     // =========================================================================
 
     /**
-     * Return the persisted column schema that may grandfather existing types.
+     * Return the persisted table, whose columns may grandfather existing types.
      * Request-populated and placeholder elements are deliberately not trusted.
-     *
-     * @return array<string, array<string, mixed>>
      */
-    private function _persistedColumns(?ElementInterface $element): array
+    private function _persistedValue(?ElementInterface $element, ?int $siteId = null): ?TableMakerData
     {
         if (!$element?->id || !$element->siteId || !$this->id) {
-            return [];
+            return null;
         }
 
         try {
             $persistedElement = Craft::$app->getElements()->getElementById(
                 $element->id,
                 $element::class,
-                $element->siteId,
+                $siteId ?? $element->siteId,
                 ['ignorePlaceholders' => true],
             );
 
             if (!$persistedElement) {
-                return [];
+                return null;
             }
 
             $persistedField = $persistedElement->getFieldLayout()?->getFieldByHandle($this->handle);
 
             if (!$persistedField || $persistedField->id !== $this->id) {
-                return [];
+                return null;
             }
 
             $value = TableValue::normalize($persistedElement->getFieldValue($this->handle));
 
-            return $value?->columnsArray() ?? [];
+            return $value instanceof RejectedTableData ? $value->savedData : $value;
         } catch (Throwable) {
-            return [];
+            return null;
         }
+    }
+
+    /**
+     * Craft's "Copy value from site" action puts another site's columns in the form.
+     * Treat those as existing columns too, so types that are no longer allowed are kept.
+     *
+     * @param array<string, array<string, mixed>> $existingColumns
+     * @param list<string> $allowedTypes
+     * @return array<string, array<string, mixed>>
+     */
+    private function _withCopiedColumns(array $existingColumns, mixed $value, array $allowedTypes, ?ElementInterface $element): array
+    {
+        $submitted = $value['columns'] ?? null;
+
+        // Columns in a list, as GraphQL sends them, have no IDs to match.
+        if (!is_array($submitted) || array_is_list($submitted) || !$element?->id || !$element->siteId || !Craft::$app->getIsMultiSite()) {
+            return $existingColumns;
+        }
+
+        $isKept = fn(array $column, string $id, array $columns): bool => isset($columns[$id])
+            && TableValue::normalizeType($columns[$id]['type'] ?? 'singleline') === $column['type'];
+        $unmatched = array_filter(
+            TableValue::normalize(['columns' => $submitted], true)?->columnsArray() ?? [],
+            fn(array $column, string $id): bool => !in_array($column['type'], $allowedTypes, true) && !$isKept($column, $id, $existingColumns),
+            ARRAY_FILTER_USE_BOTH,
+        );
+
+        if ($unmatched === []) {
+            return $existingColumns;
+        }
+
+        foreach (Craft::$app->getSites()->getAllSiteIds() as $siteId) {
+            if ($siteId === $element->siteId) {
+                continue;
+            }
+
+            $siteColumns = $this->_persistedValue($element, $siteId)?->columnsArray() ?? [];
+
+            foreach ($unmatched as $id => $column) {
+                if ($isKept($column, $id, $siteColumns)) {
+                    $existingColumns[$id] = $siteColumns[$id];
+                    unset($unmatched[$id]);
+                }
+            }
+
+            if ($unmatched === []) {
+                break;
+            }
+        }
+
+        return $existingColumns;
     }
 
     /**

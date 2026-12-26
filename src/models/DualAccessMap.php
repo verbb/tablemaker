@@ -54,7 +54,8 @@ class DualAccessMap implements ArrayAccess, IteratorAggregate, Countable, JsonSe
 
     public function jsonSerialize(): mixed
     {
-        return $this->all();
+        // Encode what iterating outputs, so rows hold each column type's output value rather than its stored one.
+        return iterator_to_array($this);
     }
 
     public function offsetExists(mixed $offset): bool

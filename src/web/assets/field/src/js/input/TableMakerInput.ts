@@ -29,6 +29,7 @@ import {
     isNumberInputValue,
     normalizeColspans,
     parseJson,
+    parseTypedNumber,
     reconstructContentRows,
     remapColspans,
     seedColumns,
@@ -39,6 +40,13 @@ import type { TableMakerSettings } from './types.js';
 
 const MERGE_CELLS_ACTION = 'tablemaker-merge-cells';
 const UNMERGE_CELLS_ACTION = 'tablemaker-unmerge-cells';
+
+declare global {
+    interface Window {
+        /** The user's decimal and thousands separators, which Craft adds to every control panel page. */
+        d3FormatLocaleDefinition?: { decimal: string; thousands: string };
+    }
+}
 
 /** CKEditor's panels, and Craft's pickers and menus with the filters and lists they open. */
 const EDITOR_LAYERS = [
@@ -78,6 +86,8 @@ export class TableMakerInput {
     private caption = '';
     private rowsTable: PkEditableTable | null = null;
     private readonly textNumberCells = new Set<string>();
+    /** Text typed into Number cells, keyed by row and column. */
+    private readonly typedNumbers = new Map<string, unknown>();
     private captionInput: (HTMLElement & { value: string }) | null = null;
     private readonly customCells = new CustomCells((rowId, columnId, value) => {
         const rowIndex = this.contentRows.findIndex((row) => String(row._id) === rowId);
@@ -409,8 +419,10 @@ export class TableMakerInput {
                 return { type: 'custom' };
             }
 
-            // A number input shows text it can't read as blank.
-            return this.showsNumberAsText(rowId, columnName, row[columnName]) ? { type: 'text' } : null;
+            // Browser number inputs lose text they can't read, and change when scrolled over.
+            return this.isNumberColumn(columnName) || this.showsNumberAsText(rowId, columnName, row[columnName])
+                ? { type: 'text' }
+                : null;
         };
         table.getRowMenuItems = (row) => this.rowMenuItems(String(row._id ?? ''));
         table.addEventListener('pk-row-menu-select', ((event: CustomEvent<{ row: PkEditableTableRow; action: string }>) => {
@@ -437,6 +449,16 @@ export class TableMakerInput {
             this.mountRichTextCells(table);
             this.mountCustomCells(table);
             this.syncValueBlob();
+        }) as EventListener);
+
+        // Only sent for single edits, so numbers pasted as a block are left as they were copied.
+        table.addEventListener('pk-cell-change', ((event: CustomEvent<{ row: PkEditableTableRow; columnName: string; value: unknown }>) => {
+            const { row, columnName, value } = event.detail;
+
+            if (this.isNumberColumn(columnName)) {
+                this.typedNumbers.set(`${row._id}:${columnName}`, value);
+                this.syncValueBlob();
+            }
         }) as EventListener);
 
         this.rowsTable = table;
@@ -526,6 +548,34 @@ export class TableMakerInput {
             // A covered cell's slot holds the merged placeholder instead.
             (rowId, columnId) => isCoveredCell(this.colspans, columnIds, rowId, columnId),
         );
+    }
+
+    private isNumberColumn(columnId: string): boolean {
+        // Custom types keep the browser's number input, as they may not refuse text themselves.
+        return this.columns.find((item) => item._id === columnId)?.type === 'number';
+    }
+
+    /** Content rows with typed numbers read in the user's format. The cells keep showing what was typed. */
+    private submittedRows(): PkEditableTableRow[] {
+        if (this.typedNumbers.size === 0) {
+            return this.contentRows;
+        }
+
+        const columnIds = this.columnIds().filter((columnId) => this.isNumberColumn(columnId));
+
+        return this.contentRows.map((row) => {
+            const next = { ...row };
+
+            for (const columnId of columnIds) {
+                const key = `${row._id}:${columnId}`;
+
+                if (this.typedNumbers.has(key) && this.typedNumbers.get(key) === row[columnId]) {
+                    next[columnId] = parseTypedNumber(row[columnId], window.d3FormatLocaleDefinition);
+                }
+            }
+
+            return next;
+        });
     }
 
     private columnIds(): string[] {
@@ -1082,7 +1132,7 @@ export class TableMakerInput {
 
         this.hiddenInput.value = serializeValueBlob(
             this.columns,
-            this.contentRows,
+            this.submittedRows(),
             this.settings,
             this.caption,
             this.colspans,

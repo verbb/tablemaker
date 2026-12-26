@@ -57,7 +57,7 @@ abstract class ColumnType extends Component implements ColumnTypeInterface
 
     public function serializeValue(mixed $value): mixed
     {
-        return $this->normalizeValue($value, true);
+        return $this->normalizeValue($value);
     }
 
     public function validateValue(mixed $value, ?string &$error = null): bool

@@ -18,6 +18,7 @@ import { defaultSelectValue, fillPastedOptionValues, normalizeDropdownOptions } 
 import {
     ensurePrefixedKey,
     isNumberInputValue,
+    parseTypedNumber,
     seedColumns,
     normalizeCellForEditor,
     reconstructContentRows,
@@ -74,6 +75,23 @@ describe('table editor normalization', () => {
 
         expect(shown.filter((value) => !isNumberInputValue(value))).toEqual([]);
         expect(blank.filter((value) => isNumberInputValue(value))).toEqual([]);
+    });
+
+    it('reads typed numbers in the format of the user', () => {
+        const read = (values: unknown[], decimal: string, thousands: string) => values.map((value) => parseTypedNumber(value, { decimal, thousands }));
+
+        expect(read(['1,234.50', '1,23,456', '$45', '-$1,000', '12 €', '1 000', '−5'], '.', ','))
+            .toEqual(['1234.50', '123456', '45', '-1000', '12', '1000', '-5']);
+        expect(read(['12,50', '1.234,50', '1.234.567', '1.234', '1.5 €', '€1.234', '−1.234'], ',', '.'))
+            .toEqual(['12.50', '1234.50', '1234567', '1.234', '1.5', '€1.234', '−1.234']);
+        expect(read(['1’234.50'], '.', '’')).toEqual(['1234.50']);
+        expect(read(['1 234,5', '1\u202f234,5'], ',', '\u202f')).toEqual(['1234.5', '1234.5']);
+    });
+
+    it('leaves plain and unclear numbers as they were typed', () => {
+        const values = ['', null, 12, '1234.50', '+5', '.5', '5.', '1e5', '007', '12,50', '0,500', '1,2345', '1,234 567', '15%', '(45)', '10-20', '-', 'abc'];
+
+        expect(values.map((value) => parseTypedNumber(value))).toEqual(values);
     });
 
     it('accepts pasted dates through the host format and calendar validation', () => {
@@ -600,6 +618,36 @@ describe('table editor normalization', () => {
         expect(normalizeTimeForEditor('7:05 pm')).toBe('19:05');
         expect(normalizeTimeForEditor('12:00 AM')).toBe('00:00');
         expect(normalizeTimeForEditor('12:00 PM')).toBe('12:00');
+    });
+
+    it('reads pasted times in the user’s own format', () => {
+        const read = (value: string, timeFormat: string, am = 'am', pm = 'pm') => {
+            vi.stubGlobal('Craft', { timepickerOptions: { timeFormat, lang: { am, pm } } });
+            return normalizeTimeForEditor(value);
+        };
+
+        // Greek, Colombian Spanish and Korean AM/PM words, as Craft provides them.
+        expect(read('2:30 μ.μ.', 'g:i A', 'πμ', 'μμ')).toBe('14:30');
+        expect(read('12:15 πμ', 'g:i A', 'πμ', 'μμ')).toBe('00:15');
+        expect(read('2:30 PM', 'g:i A', 'πμ', 'μμ')).toBe('14:30');
+        expect(read('2:30\u202fp.\u00a0m.', 'g:i A', 'a\u00a0m', 'p\u00a0m')).toBe('14:30');
+        expect(read('오후 2:30', 'A g:i', '오전', '오후')).toBe('14:30');
+        // Danish and Canadian French separators.
+        expect(read('14.30', 'H.i')).toBe('14:30');
+        expect(read('14 h 30', 'H \\h i')).toBe('14:30');
+        expect(read('14:30:05', 'H.i')).toBe('14:30');
+        // Unknown words only matter on a 12-hour clock.
+        expect(read('2:30 μ.μ.', 'g:i A')).toBe('');
+        expect(read('9:30 Uhr', 'H:i')).toBe('09:30');
+        expect(read('14.30', 'H:i')).toBe('');
+        // Text that carries on isn't a time, and more can follow AM or PM.
+        expect(read('24.12.2026', 'H.i')).toBe('');
+        expect(read('10.20.30.40', 'H.i')).toBe('');
+        expect(read('14-30', 'H.i')).toBe('');
+        expect(read('9:30 AM EST', 'g:i A')).toBe('09:30');
+        expect(read('2:30 pm – 3:30 pm', 'g:i A')).toBe('14:30');
+        expect(read('14:30\nRoom 2', 'H:i')).toBe('14:30');
+        vi.unstubAllGlobals();
     });
 
     it('keeps canonical keys unique and fills the next available position', () => {

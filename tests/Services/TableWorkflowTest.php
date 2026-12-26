@@ -15,8 +15,11 @@ use craft\models\Section;
 use craft\models\Section_SiteSettings;
 use craft\services\Elements;
 use Tests\Support\AdminUser;
+use Tests\Support\CentsColumnType;
 use Tests\Support\LinkTestEntry;
+use verbb\tablemaker\TableMaker;
 use verbb\tablemaker\fields\TableMakerField;
+use verbb\tablemaker\models\TableMakerData;
 use yii\base\Event;
 
 beforeEach(function() {
@@ -72,6 +75,39 @@ afterEach(function() {
     Craft::$app->getGql()->flushCaches();
 });
 
+it('does not mark an untouched table as changed when the element is validated', function() {
+    $handle = $this->tableField->handle;
+    $this->entry->setFieldValue($handle, [
+        'columns' => array_map(fn(string $type) => ['heading' => $type, 'type' => $type], ['singleline', 'multiline', 'checkbox', 'date', 'number', 'select', 'richtext']),
+        'rows' => [['Basic', "One\nTwo", true, '2026-09-16', '9.50', '', '<p><strong>Bold</strong></p>'], ['', '', false, null, '', '', '']],
+    ]);
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+    $entry = Entry::find()->id($this->entry->id)->status(null)->one();
+    $entry->title = 'Changed';
+
+    expect($entry->validate())->toBeTrue()
+        ->and($entry->getDirtyFields())->not->toContain($handle);
+});
+
+it('still saves a table that PHP changed in place before validating', function(Closure $change, Closure $read) {
+    $handle = $this->tableField->handle;
+    $load = fn() => Entry::find()->id($this->entry->id)->status(null)->one();
+    $entry = $load();
+    $change($entry->getFieldValue($handle));
+    // Craft works out what to save before it validates, so code like this validates first.
+    expect($entry->validate())->toBeTrue()
+        ->and(Craft::$app->getElements()->saveElement($entry))->toBeTrue()
+        ->and($read($load()->getFieldValue($handle)))->toBe('Changed');
+
+    // Saving the same object again has nothing new to copy to other sites.
+    $entry->title = 'Changed';
+    expect($entry->validate())->toBeTrue()
+        ->and($entry->getDirtyFields())->not->toContain($handle);
+})->with([
+    'cell' => [function(TableMakerData $table) { $table->rows['row0']['col0'] = 'Changed'; }, fn(TableMakerData $table) => $table->rowsArray()['row0']['col0']],
+    'caption' => [function(TableMakerData $table) { $table->caption = 'Changed'; }, fn(TableMakerData $table) => $table->caption],
+]);
+
 it('persists every column type and cleared values through Craft', function() {
     $cells = [
         'checkbox' => true, 'color' => '#aabbcc', 'date' => '2026-09-16',
@@ -94,6 +130,65 @@ it('persists every column type and cleared values through Craft', function() {
     expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
     $cleared = Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle);
     expect($cleared->rowsArray())->toBe([])->and($cleared->caption)->toBe('');
+});
+
+it('keeps rich-text settings with every option unchecked after saving', function(string $setting, mixed $default) {
+    $fields = Craft::$app->getFields();
+    $save = function(array $settings) use ($fields): TableMakerField {
+        // Build the field as the settings form does, then read it back from the database.
+        $field = $fields->createField([
+            'type' => TableMakerField::class,
+            'id' => $this->tableField->id,
+            'uid' => $this->tableField->uid,
+            'name' => $this->tableField->name,
+            'handle' => $this->tableField->handle,
+            'settings' => $settings,
+        ]);
+        expect($fields->saveField($field))->toBeTrue();
+        $fields->refreshFields();
+
+        return $fields->getFieldById($this->tableField->id);
+    };
+    $normalize = [TableMakerField::class, 'normalize' . ucfirst($setting) . 'Setting'];
+
+    expect($normalize($save([$setting => ''])->$setting))->toBe([])
+        ->and($normalize($save([$setting => []])->$setting))->toBe([])
+        ->and($normalize($save([])->$setting))->toBe($default)
+        ->and($normalize($save([$setting => null])->$setting))->toBe($default);
+
+    // Modules and migrations can still set the property to null for the default.
+    $field = $save([$setting => '']);
+    expect($field->$setting)->toBe([]);
+    $field->$setting = null;
+    expect($normalize($field->$setting))->toBe($default);
+})->with([
+    'link types' => ['richTextLinkTypes', '*'],
+    'toolbar' => ['richTextToolbar', TableMakerField::RICH_TEXT_TOOLBAR_DEFAULT],
+]);
+
+it('returns whether each option is a default through GraphQL', function() {
+    $handle = $this->tableField->handle;
+    $this->entry->setFieldValue($handle, [
+        'columns' => [['heading' => 'Plan', 'type' => 'select', 'options' => [
+            ['label' => 'Monthly', 'value' => 'monthly', 'default' => true],
+            ['label' => 'Yearly', 'value' => 'yearly'],
+        ]]],
+        'rows' => [['yearly']],
+    ]);
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+    $schema = new GqlSchema([
+        'name' => 'Option defaults',
+        'uid' => craft\helpers\StringHelper::UUID(),
+        'scope' => ["sections.{$this->section->uid}:read"],
+    ]);
+    $query = '{ entry(id: ' . $this->entry->id . ') { ... on ' . $this->entryType->handle . '_Entry { ' . $handle . ' { columns { options { value default } } } } } }';
+    $result = Craft::$app->getGql()->executeQuery($schema, $query, null, null, true);
+    expect($result['errors'] ?? [])->toBe([]);
+    expect($result['data']['entry'][$handle]['columns'][0]['options'])->toBe([
+        ['value' => 'monthly', 'default' => true],
+        ['value' => 'yearly', 'default' => false],
+    ]);
 });
 
 it('keeps words in separate rich-text blocks apart in search keywords', function(string $html) {
@@ -275,6 +370,13 @@ it('outputs current CraftLink URLs from rows in Twig and GraphQL', function() {
         ->and($value->toStorage())->toBe($stored)
         ->and($value->rowsArray()['row0']['col1'])->toContain($marker);
 
+    // JSON routes and scripts are given the same output, for one row, every row or the whole value.
+    foreach (['value.rows[0]', 'value.rows', 'value'] as $expression) {
+        $json = Craft::$app->getView()->renderString('{{ ' . $expression . ' | json_encode | raw }}', ['value' => $value]);
+        expect($json)->toContain(trim((string)json_encode($currentHref), '"'))
+            ->not->toContain('#entry:');
+    }
+
     $schema = new GqlSchema([
         'name' => 'Rows links', 'uid' => craft\helpers\StringHelper::UUID(),
         'scope' => ["sections.{$this->section->uid}:read", "sites.{$this->entry->getSite()->uid}:read"],
@@ -339,6 +441,50 @@ it('keeps ordinary links and falls back to saved URLs for missing CraftLink elem
         'href="https://example.test/file.pdf"',
         '<code>href="https://example.test/sample#entry:123"</code>',
     )->not->toContain('#entry:999999999', '#category:', '%23asset:');
+});
+
+it('converts custom column values from the request only once', function() {
+    $register = fn(RegisterComponentTypesEvent $event) => $event->types[] = CentsColumnType::class;
+    Event::on(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+    TableMaker::$plugin->getColumnTypes()->reset();
+
+    try {
+        $handle = $this->tableField->handle;
+        $this->entry->setFieldValue($handle, $this->tableField->normalizeValueFromRequest([
+            'columns' => [['heading' => 'Price', 'type' => 'tablemaker-test-cents'], ['heading' => 'Note', 'type' => 'singleline']],
+            'rows' => [['9.50', ':smile:'], ['', 'No price']],
+        ], $this->entry));
+        expect($this->entry->getFieldValue($handle)->rows['row0']['col0'])->toBe(950);
+
+        foreach ([1, 2] as $save) {
+            expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+            $this->entry = Entry::find()->id($this->entry->id)->status(null)->one();
+            $value = $this->entry->getFieldValue($handle);
+            expect($value->rows['row0']['col0'])->toBe(950)
+                ->and($value->rows['row0']['col1'])->toBe(':smile:')
+                ->and($value->rows['row1']['col0'])->toBeNull();
+            $this->entry->setFieldValue($handle, $value);
+        }
+
+        $rows = $value->rowsArray();
+        $rows['row0']['col0'] = '';
+        $value['rows'] = $rows;
+        $this->entry->setFieldValue($handle, $value);
+        $this->entry->setScenario(Entry::SCENARIO_LIVE);
+        expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue()
+            ->and(Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle)->rows['row0']['col0'])->toBeNull();
+
+        // Text the type can't convert has to reach its validation as it was typed.
+        $this->entry->setFieldValue($handle, $this->tableField->normalizeValueFromRequest([
+            'columns' => [['heading' => 'Price', 'type' => 'tablemaker-test-cents']],
+            'rows' => [['9,50']],
+        ], $this->entry));
+        expect(Craft::$app->getElements()->saveElement($this->entry))->toBeFalse()
+            ->and($this->entry->getErrors($handle))->toBe(['“9,50” isn’t a price.']);
+    } finally {
+        Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+        TableMaker::$plugin->getColumnTypes()->reset();
+    }
 });
 
 it('offers and resolves links to registered element types', function() {
@@ -433,6 +579,42 @@ it('preserves table structure and captions on the first save without populated c
     expect($saved->caption)->toBe('Availability');
 });
 
+it('keeps the tables of several copies of one entry apart', function() {
+    $entry = $this->entry;
+    $handle = $this->tableField->handle;
+    $elements = Craft::$app->getElements();
+    $entry->setFieldValue($handle, [
+        'columns' => [['heading' => 'Item', 'type' => 'singleline'], ['heading' => 'Price', 'type' => 'singleline']],
+        'rows' => [['Hosting', '$100'], ['Support', '$50']],
+    ]);
+    expect($elements->saveElement($entry))->toBeTrue();
+    $original = $entry->getFieldValue($handle)->rowsArray();
+
+    $first = $elements->duplicateElement($entry);
+    $table = $first->getFieldValue($handle);
+    $table->rows['row0']['col1'] = '$1';
+    $table->rows[] = ['col0' => 'Migration', 'col1' => '$900'];
+    $table->columns['col0'] = ['heading' => 'Service', 'type' => 'singleline'];
+    $first->setFieldValue($handle, $table);
+    expect($elements->saveElement($first))->toBeTrue();
+
+    $second = $elements->duplicateElement($entry);
+    $load = fn(Entry $copy) => Entry::find()->id($copy->id)->status(null)->one()->getFieldValue($handle);
+
+    expect($load($first)->rowsArray())->toHaveCount(3)
+        ->and($load($first)->rows['row0']['col1'])->toBe('$1')
+        ->and($load($first)->columns['col0']['heading'])->toBe('Service')
+        ->and($load($second)->rowsArray())->toBe($original)
+        ->and($load($second)->columns['col0']['heading'])->toBe('Item')
+        ->and($entry->getFieldValue($handle)->rowsArray())->toBe($original);
+
+    // Reading a field gives a copy too, but its rows still belong to the entry.
+    $entry->{$handle}->rows['row1']['col1'] = '$60';
+    $entry->setDirtyFields([$handle]);
+    expect($elements->saveElement($entry))->toBeTrue()
+        ->and($load($entry)->rows['row1']['col1'])->toBe('$60');
+});
+
 it('keeps drafts and duplicates independent of canonical table data', function() {
     $handle = $this->tableField->handle;
     $draft = Craft::$app->getDrafts()->createDraft($this->entry, AdminUser::findAdmin()->id);
@@ -506,6 +688,44 @@ it('rejects sparse oversized request tables without overwriting saved content', 
     expect(Craft::$app->getElements()->saveElement($this->entry))->toBeFalse()
         ->and($this->entry->getErrors($handle))->toContain('Table must have at most 50000 cells.')
         ->and(Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle)->rows['row0']['col0'])->toBe('Basic');
+});
+
+it('keeps the saved table when a draft is saved with an oversized one', function() {
+    $handle = $this->tableField->handle;
+    $draft = Craft::$app->getDrafts()->createDraft($this->entry, AdminUser::login()->id, provisional: true);
+    $load = fn() => Entry::find()->id($draft->id)->drafts()->provisionalDrafts()->status(null)->one();
+    $oversized = [
+        'columns' => [['heading' => 'Plan', 'type' => 'heading']],
+        'rows' => array_fill(0, TableMakerField::MAX_REQUEST_ROWS + 1, ['Copied']),
+    ];
+
+    // Autosaves skip live validation, so the draft has to keep what it already had.
+    $edited = $load();
+    $edited->setFieldValueFromRequest($handle, $oversized);
+    $edited->setScenario(Entry::SCENARIO_ESSENTIALS);
+    expect(Craft::$app->getElements()->saveElement($edited))->toBeTrue();
+    expect($load()->getFieldValue($handle)->rowsArray())->toBe(['row0' => ['col0' => 'Basic']])
+        ->and($load()->getFieldValue($handle)->caption)->toBe('Pricing');
+
+    // A second oversized autosave still has the table to keep.
+    $edited = $load();
+    $edited->setFieldValueFromRequest($handle, $oversized);
+    $edited->setScenario(Entry::SCENARIO_ESSENTIALS);
+    expect(Craft::$app->getElements()->saveElement($edited))->toBeTrue();
+
+    // Craft doesn't post the table again when publishing. The limit is still reported, and the form shows the saved table.
+    $edited = $load();
+    $edited->setScenario(Entry::SCENARIO_LIVE);
+    expect($edited->validate())->toBeFalse()
+        ->and($edited->getErrors($handle))->toContain('Table must have at most 1000 rows.')
+        ->and($edited->getFieldValue($handle)->rowsArray())->toBe(['row0' => ['col0' => 'Basic']]);
+
+    // A table that fits clears it.
+    $edited = $load();
+    $edited->setFieldValueFromRequest($handle, ['columns' => $oversized['columns'], 'rows' => [['Copied']]]);
+    $edited->setScenario(Entry::SCENARIO_LIVE);
+    expect(Craft::$app->getElements()->saveElement($edited))->toBeTrue()
+        ->and($load()->getFieldValue($handle)->rowsArray())->toBe(['row0' => ['col0' => 'Copied']]);
 });
 
 it('enforces column type allowlists on CP requests while preserving matching stored columns', function() {
@@ -627,6 +847,78 @@ it('keeps GraphQL cells aligned when empty columns are omitted', function() {
     expect(array_values($saved->rowsArray()['row0']))->toBe(['Correct price', 'Correct note']);
 });
 
+it('keeps restricted column types copied from another site', function() {
+    $sites = Craft::$app->getSites();
+    $primary = $sites->getPrimarySite();
+    $site = new craft\models\Site([
+        'groupId' => $primary->groupId,
+        'name' => 'French',
+        'handle' => 'french' . bin2hex(random_bytes(4)),
+        'language' => 'fr',
+        'hasUrls' => false,
+    ]);
+    expect($sites->saveSite($site))->toBeTrue();
+
+    try {
+        $handle = $this->tableField->handle;
+        $this->section->setSiteSettings(array_map(fn(int $siteId) => new Section_SiteSettings([
+            'siteId' => $siteId,
+            'enabledByDefault' => true,
+            'hasUrls' => false,
+        ]), [$primary->id, $site->id]));
+        expect(Craft::$app->getEntries()->saveSection($this->section))->toBeTrue();
+
+        $table = fn(string $siteHandle): Entry => Entry::find()->id($this->entry->id)->site($siteHandle)->status(null)->one();
+        // Every entry of the type shares this field.
+        $field = $table($primary->handle)->getFieldLayout()->getFieldByHandle($handle);
+        $field->translationMethod = TableMakerField::TRANSLATION_METHOD_SITE;
+        $field->allowedColumnTypes = ['singleline', 'date'];
+        $columns = [
+            'col0' => ['heading' => 'Plan', 'type' => 'heading'],
+            'col1' => ['heading' => 'Tier', 'type' => 'select', 'options' => [['label' => 'Red', 'value' => 'red']]],
+        ];
+        $source = $table($primary->handle);
+        $source->setFieldValue($handle, ['columns' => $columns, 'rows' => ['row0' => ['col0' => 'Basic', 'col1' => 'red']]]);
+        expect(Craft::$app->getElements()->saveElement($source))->toBeTrue();
+        $target = $table($site->handle);
+        $target->setFieldValue($handle, null);
+        expect(Craft::$app->getElements()->saveElement($target))->toBeTrue();
+
+        // Copy the table into the form, then submit it.
+        $target = $table($site->handle);
+        $field->copyCrossSiteValue($table($primary->handle), $target);
+        $copy = $target->getFieldValue($handle);
+        $submitted = ['columns' => $copy->columnsArray(), 'rows' => $copy->rowsArray()];
+        $submitted['columns']['col2'] = ['heading' => 'New', 'type' => 'number'];
+        $target = $table($site->handle);
+        $target->setFieldValueFromRequest($handle, craft\helpers\Json::encode($submitted));
+        $value = $target->getFieldValue($handle);
+
+        expect(array_column($value->columnsArray(), 'type'))->toBe(['heading', 'select', 'date'])
+            ->and($value->columnsArray()['col1']['options'][0]['value'])->toBe('red')
+            ->and($value->rowsArray()['row0']['col0'])->toBe('Basic')
+            ->and($value->rowsArray()['row0']['col1'])->toBe('red');
+    } finally {
+        $sites->deleteSite($site);
+    }
+});
+
+it('keeps the width and alignment columns on fields saved before they were optional', function() {
+    $fields = Craft::$app->getFields();
+    $columns = ['enableWidthColumn' => true, 'enableAlignmentColumn' => true];
+    $layout = fn(TableMakerField $field) => array_intersect_key($field->getSettings(), $columns);
+
+    // Fields saved with the settings keep them, whichever way they're set.
+    expect($layout($fields->getFieldById($this->tableField->id)))->toBe(['enableWidthColumn' => false, 'enableAlignmentColumn' => false]);
+
+    $settings = array_diff_key($this->tableField->getSettings(), $columns);
+    craft\helpers\Db::update(craft\db\Table::FIELDS, ['settings' => craft\helpers\Json::encode($settings)], ['id' => $this->tableField->id]);
+    $fields->refreshFields();
+
+    expect($layout($fields->getFieldById($this->tableField->id)))->toBe($columns)
+        ->and($layout(new TableMakerField()))->toBe(['enableWidthColumn' => false, 'enableAlignmentColumn' => false]);
+});
+
 it('lets modules define the search keywords', function() {
     $value = verbb\tablemaker\helpers\TableValue::normalize(['columns' => [['heading' => 'Plan', 'type' => 'singleline']], 'rows' => [['Basic']]]);
     expect($this->tableField->getSearchKeywords($value, $this->entry))->toBe('Plan Basic');
@@ -643,6 +935,31 @@ it('lets modules define the search keywords', function() {
     } finally {
         Event::off(TableMakerField::class, TableMakerField::EVENT_DEFINE_KEYWORDS, $define);
     }
+});
+
+it('stores nothing for an empty table, so empty queries match it', function() {
+    $handle = $this->tableField->handle;
+    $matches = fn(string $param): bool => Entry::find()->id($this->entry->id)->status(null)->$handle($param)->exists();
+    $save = function(mixed $value) use ($handle): void {
+        $entry = Entry::find()->id($this->entry->id)->status(null)->one();
+        $entry->setFieldValue($handle, $value);
+        expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue();
+    };
+
+    foreach ([
+        ['columns' => [['heading' => 'Plan', 'type' => 'singleline']], 'rows' => []],
+        ['columns' => [], 'rows' => [], 'caption' => 'Plans'],
+    ] as $value) {
+        $save($value);
+        expect($matches(':notempty:'))->toBeTrue()->and($matches(':empty:'))->toBeFalse();
+    }
+
+    $save(['columns' => [], 'rows' => []]);
+    expect($matches(':empty:'))->toBeTrue()->and($matches(':notempty:'))->toBeFalse();
+
+    $value = Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle);
+    expect($value)->toBeInstanceOf(verbb\tablemaker\models\TableMakerData::class)
+        ->and(count($value->rows))->toBe(0);
 });
 
 it('keeps the saved URL of links whose type is no longer registered', function() {
