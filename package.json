@@ -16,23 +16,23 @@
     },
     "devDependencies": {
         "rollup-plugin-analyzer": "^4.0.0",
-        "typescript": "^5.7.3",
-        "vite": "^8.3.5",
+        "typescript": "^6.0.3",
+        "vite": "^8.3.8",
         "vite-plugin-compression": "^0.5.1",
-        "vitest": "^5.0.5"
+        "vitest": "^5.1.1"
     },
     "dependencies": {
-        "@verbb/plugin-kit-core": "^2.3.0",
-        "@verbb/plugin-kit-icons": "^2.3.0",
-        "@verbb/plugin-kit-web": "^2.3.0",
+        "@verbb/plugin-kit-core": "^2.6.1",
+        "@verbb/plugin-kit-icons": "^2.6.1",
+        "@verbb/plugin-kit-web": "^2.6.1",
         "lodash-es": "^4.18.1"
     },
     "overrides": {
         "vitepress": {
-            "vite": "6.4.5"
+            "vite": "6.4.6"
         },
         "@tailwindcss/typography": {
-            "postcss-selector-parser": "6.1.5"
+            "postcss-selector-parser": "6.1.6"
         }
     }
 }
