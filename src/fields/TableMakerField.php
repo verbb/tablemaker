@@ -2,6 +2,7 @@
 namespace verbb\tablemaker\fields;
 
 use verbb\tablemaker\TableMaker;
+use verbb\tablemaker\columntypes\Missing;
 use verbb\tablemaker\helpers\Plugin;
 use verbb\tablemaker\helpers\TableValue;
 use verbb\tablemaker\models\RejectedTableData;
@@ -443,6 +444,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             return new RejectedTableData($value[self::REJECTED_ERRORS_KEY]);
         }
 
+        if ($site = $element?->siteId ? Craft::$app->getSites()->getSiteById($element->siteId, true) : null) {
+            $value = TableValue::withDateLocales($value, $site->language);
+        }
+
         $data = TableValue::normalize($value, false);
 
         if ($data) {
@@ -469,6 +474,11 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         // matching the editor, which then offers every available type.
         if (is_array($allowedColumnTypes)) {
             $allowedColumnTypes = array_values(array_intersect($allowedColumnTypes, array_keys(self::allColumnTypeLabels())));
+
+            // The same goes for registered types that can't be chosen right now, such as Rich text without CKEditor.
+            if (array_intersect($allowedColumnTypes, array_keys(self::allColumnTypeOptions())) === []) {
+                $allowedColumnTypes = [];
+            }
         }
 
         $data = TableValue::normalize(
@@ -528,17 +538,6 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             && count($data->rows) === 0
             && $data->caption === ''
         );
-    }
-
-    public function getSearchKeywords(mixed $value, ElementInterface $element): string
-    {
-        $data = TableValue::normalize($value, false);
-
-        if ($data === null) {
-            return '';
-        }
-
-        return TableValue::searchKeywords($data->columnsArray(), $data->rowsArray(), $data->caption);
     }
 
     public function getElementValidationRules(): array
@@ -623,6 +622,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             'allColumnTypeOptions' => self::allColumnTypeSettingOptions(),
             'allRichTextLinkTypeOptions' => self::allRichTextLinkTypeOptions(),
             'allRichTextToolbarOptions' => self::allRichTextToolbarOptions(),
+            'richTextLinkTypes' => self::normalizeRichTextLinkTypesSetting($this->richTextLinkTypes),
             'richTextToolbar' => self::normalizeRichTextToolbarSetting($this->richTextToolbar),
             'ckeditorAvailable' => self::isCkeditorAvailable(),
             'unavailableAllowedColumnTypes' => $unavailableAllowedColumnTypes,
@@ -695,7 +695,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                         'resolve' => static function($source) {
                             $data = TableValue::normalize($source, false);
 
-                            return TableValue::colspansForGql($data->columnsArray(), $data->rowsArray(), $data->colspans);
+                            return TableValue::colspansForGql($data->columnsArray(), $data->rowsArray(), $data->colspansArray());
                         },
                     ],
                     'table' => [
@@ -757,6 +757,17 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
 
     // Protected Methods
     // =========================================================================
+
+    protected function searchKeywords(mixed $value, ElementInterface $element): string
+    {
+        $data = TableValue::normalize($value, false);
+
+        if ($data === null) {
+            return '';
+        }
+
+        return TableValue::searchKeywords($data->columnsArray(), $data->rowsArray(), $data->caption);
+    }
 
     protected function defineRules(): array
     {
@@ -883,7 +894,7 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
 
         // Padding only adds rows and columns at the end, so spans stay valid. Check
         // them against the editor's columns so the snapshot matches the browser.
-        $colspans = TableValue::normalizeColspans($data->colspans, $columns, $rows);
+        $colspans = TableValue::normalizeColspans($data->colspansArray(), $columns, $rows);
 
         // The initial form snapshot and the mounted editor must start from the
         // same values, or merely opening an element creates a provisional draft.
@@ -922,6 +933,10 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
             'richTextEditingMode' => self::normalizeRichTextEditingMode($this->richTextEditingMode),
             'richTextLinkOptions' => $ckeditorAvailable ? $this->_richTextLinkOptions($element) : [],
             'richTextToolbar' => self::normalizeRichTextToolbarSetting($this->richTextToolbar),
+            'richTextLanguage' => [
+                'ui' => $ckeditorAvailable ? \craft\ckeditor\web\assets\ckeditor\CkeditorAsset::uiLanguage() : null,
+                'content' => self::_richTextContentLanguage($element),
+            ],
             'elementSiteId' => $element?->siteId,
             'enableWidthColumn' => $this->enableWidthColumn,
             'enableAlignmentColumn' => $this->enableAlignmentColumn,
@@ -938,6 +953,9 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         $valueBlob = $this->serializeEditorValue($columns, $rows, $caption, $colspans);
 
         return $view->renderTemplate('tablemaker/_field/input', [
+            'id' => $this->getInputId(),
+            'labelId' => $this->getLabelId(),
+            'describedBy' => $this->describedBy,
             'name' => $this->handle,
             'valueBlob' => $valueBlob,
             'componentSettings' => Json::encode($componentSettings, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
@@ -995,11 +1013,49 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
         $settings = [];
 
         foreach (TableMaker::$plugin->getColumnTypes()->getAllColumnTypes() as $handle => $columnType) {
+            $defaultValue = $columnType->getDefaultValue();
+
+            try {
+                // New cells need the editor's form of the default, as saved cells do.
+                $editorDefault = $columnType->getEditorValue($defaultValue);
+            } catch (Throwable) {
+                // The type can't convert its own default, so send it as it is.
+                $editorDefault = $defaultValue;
+            }
+
+            // A default worked out from the column's options is left for the editor to work out. Try two sets of
+            // sample options to find those.
+            if ($columnType->hasOptions()) {
+                try {
+                    foreach ([['1', '2'], ['3', '4']] as [$first, $marked]) {
+                        $sample = [
+                            'heading' => '',
+                            'type' => $handle,
+                            'width' => '',
+                            'align' => '',
+                            'options' => [
+                                ['label' => $first, 'value' => $first],
+                                ['label' => $marked, 'value' => $marked, 'default' => true],
+                            ],
+                        ];
+
+                        if ($columnType->getDefaultValue($sample) !== $defaultValue) {
+                            $editorDefault = '';
+
+                            break;
+                        }
+                    }
+                } catch (Throwable) {
+                    // The type only accepts options of its own.
+                    $editorDefault = '';
+                }
+            }
+
             $settings[$handle] = [
                 'input' => $columnType->getInputType(),
                 'hasOptions' => $columnType->hasOptions(),
                 'isRowHeading' => $columnType->isRowHeading(),
-                'defaultValue' => $columnType->getDefaultValue(),
+                'defaultValue' => $editorDefault,
             ];
         }
 
@@ -1031,6 +1087,22 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
     private static function _isSupportedCkeditorVersion(string $version): bool
     {
         return version_compare($version, self::MIN_CKEDITOR_VERSION, '>=');
+    }
+
+    /**
+     * The language of the text being edited, which also sets its direction. CKEditor only
+     * knows right-to-left languages by their short codes, such as `ar` for `ar-SA`.
+     */
+    private static function _richTextContentLanguage(?ElementInterface $element): string
+    {
+        $locale = $element?->getSite()->getLocale() ?? Craft::$app->getLocale();
+
+        if ($locale->getOrientation() === 'rtl') {
+            return $locale->getLanguageID();
+        }
+
+        // CKEditor treats `ku` as right to left, but Craft's `ku` is Kurdish in Latin script.
+        return $locale->id === 'ku' ? 'ku-Latn' : $locale->id;
     }
 
     /**
@@ -1282,11 +1354,14 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
                 'type' => $type,
             ];
 
-            // Hidden layout controls must not discard existing column formatting.
+            // Hidden layout controls must not discard existing column formatting. A blank alignment leaves it
+            // to the site's styles, so an unrelated edit has to keep that too.
             $editorColumn['width'] = (string)($column['width'] ?? '');
-            $editorColumn['align'] = TableValue::normalizeAlignment($column['align'] ?? '') ?: 'left';
+            $editorColumn['align'] = TableValue::normalizeAlignment($column['align'] ?? '');
 
-            if (TableValue::columnType($type)->hasOptions()) {
+            $columnType = TableValue::columnType($type);
+
+            if ($columnType->hasOptions() || ($columnType instanceof Missing && !empty($column['options']))) {
                 $editorColumn['options'] = array_map(static fn(array $option): array => [
                     'label' => (string)($option['label'] ?? $option['value'] ?? ''),
                     'value' => (string)($option['value'] ?? $option['label'] ?? ''),
@@ -1327,7 +1402,8 @@ class TableMakerField extends Field implements CrossSiteCopyableFieldInterface
 
         return Json::encode(
             $editorPayload,
-            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+            // `JSON.stringify()` leaves U+2028 and U+2029 unescaped, and PHP escapes them by default.
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS,
         );
     }
 }

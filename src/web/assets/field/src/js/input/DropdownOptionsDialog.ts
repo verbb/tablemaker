@@ -1,6 +1,7 @@
 import type { PkEditableTable, PkEditableTableColumn, PkEditableTableRow } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
-import { normalizeDropdownOptions, type DropdownOption } from './options.js';
+import { showDialog } from './dialogLayer.js';
+import { fillPastedOptionValues, normalizeDropdownOptions, type DropdownOption } from './options.js';
 
 export interface DropdownOptionsDialogResult {
     options: DropdownOption[];
@@ -12,6 +13,7 @@ export interface DropdownOptionsDialogResult {
  */
 export class DropdownOptionsDialog {
     private dialog: HTMLElement | null = null;
+    private removeDialog: (() => void) | null = null;
     private table: PkEditableTable | null = null;
     private resolvePromise: ((result: DropdownOptionsDialogResult | null) => void) | null = null;
     private optionRows: PkEditableTableRow[] = [];
@@ -60,8 +62,15 @@ export class DropdownOptionsDialog {
         table.allowDelete = true;
         table.allowReorder = true;
         table.addRowLabel = Craft.t('app', 'Add an option');
+        // The table only fills values from labels as they're typed. Pasted values are kept, even blank ones.
+        let pastingLabels = false;
+        table.addEventListener('paste', (event) => {
+            pastingLabels = !(event.clipboardData?.getData('text/plain') ?? '').includes('\t');
+            setTimeout(() => { pastingLabels = false; });
+        }, true);
         table.addEventListener('pk-change', ((event: CustomEvent<{ rows: PkEditableTableRow[] }>) => {
-            this.optionRows = event.detail?.rows ?? [];
+            const rows = event.detail?.rows ?? [];
+            this.optionRows = pastingLabels ? fillPastedOptionValues(this.optionRows, rows) : rows;
             table.rows = this.optionRows;
         }) as EventListener);
         body.appendChild(table);
@@ -95,7 +104,7 @@ export class DropdownOptionsDialog {
             this.close(null);
         }) as EventListener);
 
-        document.body.appendChild(dialog);
+        this.removeDialog = showDialog(dialog);
         this.dialog = dialog;
     }
 
@@ -139,8 +148,8 @@ export class DropdownOptionsDialog {
         this.resolvePromise = null;
 
         if (this.dialog) {
-            this.dialog.removeAttribute('open');
-            this.dialog.remove();
+            this.removeDialog?.();
+            this.removeDialog = null;
             this.dialog = null;
         }
 

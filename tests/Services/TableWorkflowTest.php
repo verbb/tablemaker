@@ -96,6 +96,24 @@ it('persists every column type and cleared values through Craft', function() {
     expect($cleared->rowsArray())->toBe([])->and($cleared->caption)->toBe('');
 });
 
+it('keeps words in separate rich-text blocks apart in search keywords', function(string $html) {
+    $handle = $this->tableField->handle;
+    $this->entry->setFieldValue($handle, [
+        'columns' => [['heading' => 'Copy', 'type' => 'richtext']],
+        'rows' => [[$html]],
+    ]);
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+    $saved = Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle);
+    $keywords = $this->tableField->getSearchKeywords($saved, $this->entry);
+    expect(preg_split('/\s+/', trim($keywords)))->toBe(['Copy', 'Zebra', 'Walrus', 'Otter']);
+})->with([
+    'paragraphs and list items' => ['<p>Zebra</p><ul><li>Walrus</li><li>Otter</li></ul>'],
+    'nested lists' => ['<ul><li>Zebra<ul><li>Walrus</li></ul></li><li>Otter</li></ul>'],
+    'text before a paragraph' => ['Zebra<p>Walrus</p><p>Otter</p>'],
+    'line breaks' => ['<p>Zebra<br>Walrus<br>Otter</p>'],
+    'formatting within a word' => ['<p>Ze<strong>bra</strong></p><p>Walrus</p><p>Otter</p>'],
+]);
+
 it('preserves native decimal precision in public output after saving', function(float $number, string $expected) {
     $handle = $this->tableField->handle;
     $this->entry->setFieldValue($handle, [
@@ -182,6 +200,46 @@ it('resolves CraftLink fragments after the linked entry URI changes', function(s
     'encoded marker' => ['%23', true, '?source=table#details'],
 ]);
 
+it('resolves Craft reference tags used as link addresses', function() {
+    $siteId = $this->entry->siteId;
+    $settings = $this->section->getSiteSettings();
+    $settings[$siteId]->hasUrls = true;
+    $settings[$siteId]->uriFormat = 'news/{slug}';
+    $this->section->setSiteSettings($settings);
+    expect(Craft::$app->getEntries()->saveSection($this->section))->toBeTrue()
+        ->and(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+    $german = new Entry([
+        'sectionId' => $this->section->id, 'typeId' => $this->entryType->id, 'siteId' => $siteId,
+        'title' => 'Straße', 'slug' => 'über-straße',
+    ]);
+    expect(Craft::$app->getElements()->saveElement($german))->toBeTrue();
+
+    $id = $this->entry->id;
+    $url = Html::encode($this->entry->getUrl());
+    $links = [
+        '{entry:' . $id . ':url}' => $url,
+        '{entry:' . $id . '@' . $siteId . ':url||https://example.test/x}' => $url,
+        '{entry:' . $id . ':url}?a=1#part' => $url . '?a=1#part',
+        '{entry:999999999:url||https://example.test/x?a=1&amp;b=2}' => 'https://example.test/x?a=1&amp;b=2',
+        '{entry:' . $this->section->handle . '/über-straße:url}' => Html::encode($german->getUrl()),
+        'https://example.test/%7Bname%7D' => 'https://example.test/%7Bname%7D',
+        'https://example.test/?next={entry:' . $id . ':url}' => 'https://example.test/?next=%7Bentry:' . $id . ':url%7D',
+        'https://example.test/?q=%7B' . str_repeat('a', 50000) . '%7D' => 'https://example.test/?q=%7B' . str_repeat('a', 50000) . '%7D',
+    ];
+
+    foreach ($links as $href => $expected) {
+        $value = $this->tableField->normalizeValue([
+            'columns' => [['heading' => 'Reference', 'type' => 'richtext']],
+            'rows' => [['<p><a href="' . $href . '">Link</a></p>']],
+        ], $this->entry);
+        $reloaded = $this->tableField->normalizeValue($value->toStorage(), $this->entry);
+
+        expect((string)$reloaded->getTable())->toContain('href="' . $expected . '"')
+            ->and($reloaded->toStorage())->toBe($value->toStorage());
+    }
+});
+
 it('outputs current CraftLink URLs from rows in Twig and GraphQL', function() {
     $handle = $this->tableField->handle;
     $siteId = $this->entry->siteId;
@@ -228,6 +286,40 @@ it('outputs current CraftLink URLs from rows in Twig and GraphQL', function() {
         ->and($result['data']['entry'][$handle]['rows'][0][1])->toContain($currentHref)
         ->not->toContain('#entry:');
 });
+
+it('keeps the saved query of a CraftLink as it was written', function(string $query, string $expected) {
+    $siteId = $this->entry->siteId;
+    $settings = $this->section->getSiteSettings();
+    $settings[$siteId]->hasUrls = true;
+    $settings[$siteId]->uriFormat = 'news/{slug}';
+    $this->section->setSiteSettings($settings);
+    expect(Craft::$app->getEntries()->saveSection($this->section))->toBeTrue()
+        ->and(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+    $value = $this->tableField->normalizeValue([
+        'columns' => [['heading' => 'Reference', 'type' => 'richtext']],
+        'rows' => [['<p><a href="https://example.test/old' . Html::encode($query) . '#entry:' . $this->entry->id . '@' . $siteId . '">Link</a></p>']],
+    ], $this->entry);
+    $href = 'href="' . Html::encode($this->entry->getUrl() . (str_contains($this->entry->getUrl(), '?') ? '&' : '?') . $expected) . '"';
+
+    expect((string)$value->getTable())->toContain($href)
+        ->and($value->rows['row0']['col0'])->toContain($href);
+})->with([
+    'dotted name' => ['?filter.size=L', 'filter.size=L'],
+    'repeated name' => ['?tag=a&tag=b', 'tag=a&tag=b'],
+    'encoded space' => ['?sort%20by=x', 'sort%20by=x'],
+    'fragment' => ['?a.b=1#part', 'a.b=1#part'],
+]);
+
+it('lets an element own the parameters in its current URL', function(string $url, string $query, string $expected) {
+    $method = new ReflectionMethod(verbb\tablemaker\helpers\TableValue::class, '_withSavedQuery');
+    expect($method->invoke(null, $url, $query))->toBe($expected);
+})->with([
+    'route parameter' => ['https://example.test/index.php?p=news/new', 'p=news/old&a.b=1', 'https://example.test/index.php?p=news/new&a.b=1'],
+    'array parameter' => ['https://example.test/?x[]=1', 'x[]=2&x[1]=3&y=4', 'https://example.test/?x[]=1&y=4'],
+    'fragment' => ['https://example.test/a#top', 'b=1', 'https://example.test/a?b=1#top'],
+    'nothing to add' => ['https://example.test/a', '', 'https://example.test/a'],
+]);
 
 it('keeps ordinary links and falls back to saved URLs for missing CraftLink elements', function() {
     $source = '<p><a href="https://example.test/page#details">Anchor</a> '
@@ -533,4 +625,48 @@ it('keeps GraphQL cells aligned when empty columns are omitted', function() {
     expect($result['data'][$mutation][$handle]['rows'])->toBe([['Correct price', 'Correct note']]);
     $saved = Entry::find()->id($this->entry->id)->status(null)->one()->getFieldValue($handle);
     expect(array_values($saved->rowsArray()['row0']))->toBe(['Correct price', 'Correct note']);
+});
+
+it('lets modules define the search keywords', function() {
+    $value = verbb\tablemaker\helpers\TableValue::normalize(['columns' => [['heading' => 'Plan', 'type' => 'singleline']], 'rows' => [['Basic']]]);
+    expect($this->tableField->getSearchKeywords($value, $this->entry))->toBe('Plan Basic');
+
+    $define = function(craft\events\DefineFieldKeywordsEvent $event) use ($value): void {
+        expect($event->value)->toBe($value);
+        $event->keywords = 'walrus';
+        $event->handled = true;
+    };
+    Event::on(TableMakerField::class, TableMakerField::EVENT_DEFINE_KEYWORDS, $define);
+
+    try {
+        expect($this->tableField->getSearchKeywords($value, $this->entry))->toBe('walrus');
+    } finally {
+        Event::off(TableMakerField::class, TableMakerField::EVENT_DEFINE_KEYWORDS, $define);
+    }
+});
+
+it('keeps the saved URL of links whose type is no longer registered', function() {
+    $source = '<p><a href="/product#product:12@1:url">One</a> <a href="/product?a=1#specs#product:12@1:url">Two</a> '
+        . '<a href="/product#product:12:url">Three</a> <a href="/product#specs#product:12@1">Four</a> '
+        . '<a href="/page#part:2">Five</a> <a href="/page#product:12@1:url:more">Six</a> '
+        . '<a href="/search?q=%23build:12@3">Seven</a></p>';
+    $expected = ['href="/product">One', 'href="/product?a=1#specs">Two', 'href="/product">Three', 'href="/product#specs">Four', 'href="/page#part:2"', 'href="/page#product:12@1:url:more"', 'href="/search?q=%23build:12@3"'];
+    $value = $this->tableField->normalizeValue([
+        'columns' => [['heading' => 'Reference', 'type' => 'richtext']],
+        'rows' => [[$source]],
+    ], $this->entry);
+
+    expect((string)$value->getTable())->toContain(...$expected)
+        ->and($value->rows['row0']['col0'])->toContain(...$expected)
+        ->and($value->rowsArray()['row0']['col0'])->toContain('/product#product:12@1:url');
+
+    // The same goes when no link types are registered at all.
+    $clear = fn(RegisterComponentTypesEvent $event) => $event->types = [];
+    Event::on(TableMakerField::class, TableMakerField::EVENT_REGISTER_RICH_TEXT_LINK_TYPES, $clear);
+
+    try {
+        expect((string)$value->getTable())->toContain(...$expected);
+    } finally {
+        Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_RICH_TEXT_LINK_TYPES, $clear);
+    }
 });

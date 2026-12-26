@@ -39,6 +39,16 @@ export const normalizeDropdownOptions = (raw: unknown): DropdownOption[] => {
     return [];
 };
 
+/** Give options pasted as labels alone the values they'd have had if typed. */
+export const fillPastedOptionValues = <T extends Record<string, unknown>>(previous: T[], rows: T[]): T[] => {
+    return rows.map((row, index) => {
+        const before = previous[index];
+        const isPastedLabel = String(row.label ?? '') !== String(before?.label ?? '');
+
+        return isPastedLabel && !row.value && !before?.value ? { ...row, value: row.label } : row;
+    });
+};
+
 export const toPkSelectOptions = (raw: unknown): PkEditableTableOption[] => {
     return normalizeDropdownOptions(raw).map(({ label, value }) => ({ label, value }));
 };

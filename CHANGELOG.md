@@ -4,6 +4,75 @@
 
 ### Changed
 - Updated Plugin Kit to 2.6.1 and the frontend build toolchain to Vite 8.3.8.
+- Improved the performance of loading, saving and outputting tables with rich-text cells.
+
+### Fixed
+- Fixed table rows on screen not matching the saved rows after dragging a row.
+- Fixed dates and times saved in Table Maker 5.0 changing to a different day or being cleared when an entry was saved in another language.
+- Fixed tables showing another table’s rows, or older ones, after pressing Back in Chrome or Edge, and saving them with the next edit.
+- Fixed tables being saved empty when set from another table’s `columns` and `rows` in PHP or Twig.
+- Fixed a fatal error when comparing two table values in PHP or Twig.
+- Fixed inline rich-text edits being lost when the table was changed afterwards.
+- Fixed text just typed in an inline rich-text cell being lost when applying a draft, closing Preview, or saving with some keyboard layouts.
+- Fixed leaving the page straight after typing in an inline rich-text cell not showing a warning.
+- Fixed the first click after editing a rich-text cell inline often being ignored.
+- Fixed entry, category and asset links not being added to rich-text cells that are edited inline.
+- Fixed an inline rich-text cell that was slow to open taking the focus, and what was being typed, from another field.
+- Fixed keyboard focus being lost when tabbing from one inline rich-text cell to another.
+- Fixed rich-text cells not opening in Safari when the top of the table was scrolled out of view.
+- Fixed the rich-text cell editor sometimes opening without focus.
+- Fixed opening and closing a rich-text cell without changing it creating a draft.
+- Fixed turning off a **Rich Text Toolbar** button removing that formatting from existing cells when they’re opened.
+- Fixed rich-text cells showing a CKEditor error when **Link** is turned off in the field’s **Rich Text Toolbar** setting.
+- Fixed rich-text cells offering list styles that were lost when saving.
+- Fixed text pasted from Google Docs into rich-text cells becoming bold.
+- Fixed lists pasted from Word into rich-text cells becoming paragraphs.
+- Fixed pasting text that includes a nested entry into a rich-text cell’s dialog doing nothing.
+- Fixed query parameters being renamed or dropped from element links in rich-text cells.
+- Fixed Craft reference tags not resolving when used as link addresses in rich-text cells.
+- Fixed rich-text links showing an internal marker in their address when their link type is no longer registered.
+- Fixed rich-text cells being edited left to right on Arabic, Hebrew, Persian and Urdu sites.
+- Fixed rich-text cells overlapping the rows below them in Firefox.
+- Fixed long rich-text cells being cut off in revisions and read-only fields.
+- Fixed bulleted lists in rich-text cells not showing their bullets until the cell is opened.
+- Fixed the toolbar scrolling out of view in longer rich-text cells, and **Link** not showing its form there.
+- Fixed Escape closing a rich-text cell’s dialog and losing changes when a toolbar list or tooltip was open.
+- Fixed the menu on a linked entry, category or asset opening behind a rich-text cell’s dialog.
+- Fixed toolbar tooltips being hidden or out of place in a rich-text cell’s dialog.
+- Fixed CKEditor’s keyboard help being cut off when it’s opened from a rich-text cell’s dialog.
+- Fixed Escape in a table dialog, row menu or date cell also closing the slideout or Preview behind it.
+- Fixed Cmd+S and Ctrl+S in a table dialog saving the entry without the dialog’s changes.
+- Fixed keyboard focus being lost after closing a table dialog with **Done** or **Cancel**.
+- Fixed keyboard focus being lost after adding or deleting a row, column or dropdown option.
+- Fixed entries failing to save after a checkbox or lightswitch column was changed to Number.
+- Fixed cells saying “true” or “false” after a checkbox or lightswitch column was changed to a text column.
+- Fixed text in Number columns, such as formatted numbers pasted from a spreadsheet, looking blank.
+- Fixed rows pasted into Time and Dropdown cells overwriting dates in another column.
+- Fixed rows not being pasted into Time cells in Firefox, or Date and Time cells in Safari.
+- Fixed typing a time such as “2:30 PM”, or a dropdown option with a space in its name, choosing a different option.
+- Fixed Time and Dropdown cells keeping their list open after tabbing out of them.
+- Fixed the calendar in date cells ignoring a user’s **Week Start Day** preference.
+- Fixed Color cells cutting off the last digit of a pasted color that starts with `#`.
+- Fixed Dropdown and Number cells losing their value when set from another field’s option value.
+- Fixed dropdown options saving blank values when a list of labels was pasted in.
+- Fixed dropdown options being lost when a column’s type is changed and changed back.
+- Fixed columns with no alignment being set to left when a table is edited.
+- Fixed a draft being created when opening an entry whose table contained a line separator character.
+- Fixed rows not being draggable after their Matrix block was moved.
+- Fixed merged cells missing from table values output as JSON.
+- Fixed text next to a merged cell being deleted when columns are changed from PHP.
+- Fixed search keywords for rich-text cells running words from separate paragraphs, lines and list items together.
+- Fixed Craft’s `defineKeywords` field event not firing for Table Maker fields.
+- Fixed a custom column type’s options being deleted when a table was saved while the type wasn’t registered.
+- Fixed new rows ignoring a custom column type’s default value when the type has options.
+- Fixed new rows showing a custom column type’s stored default instead of its editor value.
+- Fixed custom column type editors still showing in cells covered by a merged cell.
+- Fixed custom column editors appearing more than once in a cell when they set a value while rendering.
+- Fixed new columns changing to rich text when a field only allowed rich text and CKEditor was unavailable.
+- Fixed the **Rich Text Link Types** setting being reset when a field was saved while CKEditor was unavailable.
+- Fixed most table cells, and the caption, having no accessible name.
+- Fixed the field’s name, instructions and errors not being connected to the table for screen readers.
+- Fixed the table editor not using translations for **Configure**, **Merge cells** and its other text.
 
 ## 5.3.0 - 2026-12-11
 

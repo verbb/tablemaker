@@ -4,6 +4,7 @@ import type {
     PkEditableTableRowMenuItem,
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
+import { showDialog } from './dialogLayer.js';
 import type { ColumnDefinition } from './types.js';
 import { columnTypeHasOptions } from './columnTypeMap.js';
 import { DropdownOptionsDialog } from './DropdownOptionsDialog.js';
@@ -21,9 +22,12 @@ export interface ColumnsSchemaDialogResult {
 export class ColumnsSchemaDialog {
     private readonly settings: TableMakerSettings;
     private dialog: HTMLElement | null = null;
+    private removeDialog: (() => void) | null = null;
     private table: PkEditableTable | null = null;
     private draftRows: PkEditableTableRow[] = [];
     private originalTypes = new Map<string, string>();
+    /** Columns that had no alignment on opening. */
+    private unaligned = new Set<string>();
     private resolvePromise: ((result: ColumnsSchemaDialogResult | null) => void) | null = null;
 
     constructor(settings: TableMakerSettings) {
@@ -36,11 +40,12 @@ export class ColumnsSchemaDialog {
         return new Promise((resolve) => {
             this.resolvePromise = resolve;
             this.originalTypes = new Map(columns.map((column) => [column._id, column.type]));
+            this.unaligned = new Set(columns.filter((column) => !column.align).map((column) => column._id));
             this.draftRows = columns.map((column) => ({
                 _id: column._id,
                 heading: column.heading,
                 width: column.width,
-                align: column.align || 'left',
+                align: column.align,
                 type: column.type || 'singleline',
                 options: normalizeDropdownOptions(column.options),
             }));
@@ -73,9 +78,18 @@ export class ColumnsSchemaDialog {
         const table = document.createElement('pk-editable-table') as PkEditableTable;
         table.columns = columnSchemaTableColumns(this.settings);
         table.rows = this.draftRows;
-        table.modifyColumn = (row, name) => name === 'type'
-            ? { options: columnTypeChoices(this.settings, String(row.type || 'singleline')) }
-            : null;
+        table.modifyColumn = (row, name, column) => {
+            if (name === 'type') {
+                return { options: columnTypeChoices(this.settings, String(row.type || 'singleline')) };
+            }
+
+            // A blank alignment leaves the column to the site's styles. Only offer it where it's already used.
+            if (name === 'align' && this.unaligned.has(String(row._id))) {
+                return { options: [{ value: '', label: Craft.t('app', 'Default') }, ...(column.options ?? [])] };
+            }
+
+            return null;
+        };
         table.allowReorder = true;
         table.addRowLabel = Craft.t('tablemaker', 'Add a column');
         table.newRowDefaults = {
@@ -162,7 +176,7 @@ export class ColumnsSchemaDialog {
             this.close(null);
         }) as EventListener);
 
-        document.body.appendChild(dialog);
+        this.removeDialog = showDialog(dialog);
         this.dialog = dialog;
     }
 
@@ -228,11 +242,10 @@ export class ColumnsSchemaDialog {
                 ...row,
                 heading: row.heading ?? '',
                 width: row.width ?? '',
-                align: row.align || 'left',
+                align: row.align || (this.unaligned.has(id) ? '' : 'left'),
                 type,
-                options: columnTypeHasOptions(type)
-                    ? normalizeDropdownOptions(row.options)
-                    : [],
+                // Kept for types without options, in case the type is changed back.
+                options: normalizeDropdownOptions(row.options),
             };
         });
     }
@@ -248,7 +261,7 @@ export class ColumnsSchemaDialog {
             _id: String(row._id || nextFallbackId()),
             heading: String(row.heading ?? ''),
             width: String(row.width ?? ''),
-            align: String(row.align || 'left'),
+            align: String(row.align),
             type: String(row.type || 'singleline'),
             options: normalizeDropdownOptions(row.options),
         }));
@@ -259,14 +272,15 @@ export class ColumnsSchemaDialog {
         this.resolvePromise = null;
 
         if (this.dialog) {
-            this.dialog.removeAttribute('open');
-            this.dialog.remove();
+            this.removeDialog?.();
+            this.removeDialog = null;
             this.dialog = null;
         }
 
         this.table = null;
         this.draftRows = [];
         this.originalTypes.clear();
+        this.unaligned.clear();
 
         if (resolve) {
             resolve(result);

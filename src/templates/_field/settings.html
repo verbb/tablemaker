@@ -55,7 +55,14 @@
         values: richTextToolbar,
     }) }}
 {% else %}
-    {# Keep the saved toolbar while CKEditor is unavailable, including an empty one. #}
+    {# Keep the saved link types and toolbar while CKEditor is unavailable, including empty ones. #}
+    {% if richTextLinkTypes != '*' %}
+        <input type="hidden" name="richTextLinkTypes" value="">
+        {% for item in richTextLinkTypes %}
+            <input type="hidden" name="richTextLinkTypes[]" value="{{ item }}">
+        {% endfor %}
+    {% endif %}
+
     <input type="hidden" name="richTextToolbar" value="">
     {% for item in richTextToolbar %}
         <input type="hidden" name="richTextToolbar[]" value="{{ item }}">

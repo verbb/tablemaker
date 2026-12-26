@@ -3,14 +3,22 @@ namespace verbb\tablemaker\helpers;
 
 use verbb\tablemaker\TableMaker;
 use verbb\tablemaker\base\ColumnTypeInterface;
+use verbb\tablemaker\columntypes\Missing;
 use verbb\tablemaker\fields\TableMakerField;
+use verbb\tablemaker\models\DualAccessMap;
 use verbb\tablemaker\models\TableMakerData;
 
 use Craft;
+use craft\helpers\DateTimeHelper;
 use craft\helpers\Html;
 use craft\helpers\HtmlPurifier;
 use craft\helpers\Json;
-use craft\helpers\UrlHelper;
+use HTMLPurifier as BasePurifier;
+use HTMLPurifier_Config;
+use DateTime;
+use Illuminate\Support\Enumerable;
+
+use Traversable;
 
 /**
  * Canonical Table Maker value shaping: colN/rowN maps, cell coercion, safe HTML.
@@ -23,6 +31,8 @@ class TableValue
     // Every tag any rich-text toolbar option can produce. Fields share one policy,
     // so turning a button off only changes the editor, not what saved HTML keeps.
     private const RICH_TEXT_ALLOWED_HTML = 'p,br,strong,b,em,i,u,s,sub,sup,code,a[href|title|target|rel],ul,ol,li';
+
+    private static ?BasePurifier $_richTextPurifier = null;
 
     /**
      * @return TableMakerData|null
@@ -56,9 +66,21 @@ class TableValue
         // Legacy saves sometimes persisted the preview Markup as a string — drop it.
         unset($value['table']);
 
+        // PHP and Twig can build a value from another table's columns and rows.
+        $value['columns'] = self::unwrapItems($value['columns'] ?? null);
+        $value['rows'] = self::unwrapItems($value['rows'] ?? null);
+
         $columnKeys = [];
         $submittedColumns = $value['columns'] ?? [];
-        $columns = self::canonicalizeColumns(self::_restoreOrder($submittedColumns, $value['columnOrder'] ?? null), $columnKeys);
+        $orderedColumns = self::_restoreOrder($submittedColumns, $value['columnOrder'] ?? null);
+
+        // PHP can remove a column from a stored value, which leaves it in the old order.
+        if (is_array($orderedColumns) && is_array($value['columnOrder'] ?? null) && is_array($value['colspans'] ?? null)
+            && array_diff(array_filter($value['columnOrder'], is_scalar(...)), array_keys($orderedColumns)) !== []) {
+            $value['colspans'] = self::remapColspans($value['colspans'], array_filter($value['columnOrder'], is_scalar(...)), array_keys($orderedColumns));
+        }
+
+        $columns = self::canonicalizeColumns($orderedColumns, $columnKeys);
 
         if ($allowedColumnTypes !== null) {
             $columns = self::constrainColumnTypes(
@@ -82,6 +104,69 @@ class TableValue
         $rows = self::clearCoveredCells($columns, $rows, $colspans);
 
         return new TableMakerData($columns, $rows, $caption, $colspans);
+    }
+
+    /**
+     * Table Maker 5.0 stored dates and times as they were typed, mostly without the
+     * locale they were typed in. Add one, so the day doesn't depend on who saves next.
+     */
+    public static function withDateLocales(mixed $value, string $language): mixed
+    {
+        if (is_string($value)) {
+            $value = Json::decodeIfJson($value);
+        }
+
+        if (!is_array($value) || !is_array($value['rows'] ?? null) || ($value['cellEncoding'] ?? null) === 'json-v1') {
+            return $value;
+        }
+
+        $cells = [];
+        $known = null;
+
+        foreach ($value['rows'] as $rowId => $row) {
+            foreach (is_array($row) ? $row : [] as $colId => $cell) {
+                $type = is_array($cell) ? self::normalizeType($value['columns'][$colId]['type'] ?? null) : null;
+
+                if (!in_array($type, ['date', 'time'], true) || empty($cell['date']) && empty($cell['time'])) {
+                    continue;
+                }
+
+                // The editor submitted every cell in the same format, so one locale covers the table.
+                if (!empty($cell['locale'])) {
+                    $known ??= $cell['locale'];
+                } else {
+                    $cells[$type][] = [$rowId, $colId, $cell];
+                }
+            }
+        }
+
+        if ($cells === []) {
+            return $value;
+        }
+
+        // Pages show the text in the site's language, so use that unless it gives impossible values.
+        // Times are judged on their own, so an odd one can't move every day in the table.
+        foreach ($cells as $typeCells) {
+            $texts = array_unique(array_column($typeCells, 2), SORT_REGULAR);
+            $locale = $known ?? $language;
+
+            // Only dates with slashes put the month first.
+            $others = str_contains(implode('', array_column($texts, 'date')), '/') ? ['en-US', 'en-GB'] : ['en-GB', 'en-US'];
+
+            foreach ($known === null ? [$language, ...$others] : [] as $candidate) {
+                if (self::_isDateLocale($texts, $candidate)) {
+                    $locale = $candidate;
+
+                    break;
+                }
+            }
+
+            foreach ($typeCells as [$rowId, $colId]) {
+                $value['rows'][$rowId][$colId]['locale'] = $locale;
+            }
+        }
+
+        return $value;
     }
 
     /**
@@ -110,8 +195,12 @@ class TableValue
                 $next['align'] = self::normalizeAlignment($column['align'] ?? '');
             }
 
-            if (self::columnType($type)->hasOptions()) {
-                $next['options'] = self::normalizeOptions($column['options'] ?? []);
+            $columnType = self::columnType($type);
+            $options = self::normalizeOptions($column['options'] ?? []);
+
+            // Keep the options of a type that's no longer registered, so they're there when it returns.
+            if ($columnType->hasOptions() || ($columnType instanceof Missing && $options !== [])) {
+                $next['options'] = $options;
             }
 
             $outColumns[$colId] = $next;
@@ -472,6 +561,41 @@ class TableValue
     }
 
     /**
+     * Carry spans across a change of columns, like the editor's `remapColspans()`. A span
+     * keeps its first column and shrinks to the columns it already covered that still
+     * follow it, so it never covers a different column.
+     */
+    public static function remapColspans(array $colspans, array $previousColumnIds, array $columnIds): array
+    {
+        $previousColumnIds = array_values(array_map('strval', $previousColumnIds));
+        $columnIds = array_values(array_map('strval', $columnIds));
+        $previousIndexes = array_flip($previousColumnIds);
+        $indexes = array_flip($columnIds);
+        $out = [];
+
+        foreach ($colspans as $rowId => $rowSpans) {
+            foreach (self::rowColspans($previousColumnIds, $rowSpans) as $colId => $span) {
+                if ($span < 2 || !isset($indexes[$colId])) {
+                    continue;
+                }
+
+                $covered = array_slice($previousColumnIds, $previousIndexes[$colId] + 1, $span - 1);
+                $next = 1;
+
+                while (in_array($columnIds[$indexes[$colId] + $next] ?? null, $covered, true)) {
+                    $next++;
+                }
+
+                if ($next > 1) {
+                    $out[$rowId][$colId] = $next;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Resolve one row's spans for every column: the span for a cell that starts
      * one, `0` for a covered cell and `1` otherwise. `$columnIds` are in display order.
      */
@@ -586,6 +710,24 @@ class TableValue
         return $columns;
     }
 
+    /** Columns or rows as plain arrays, whether they came as Table Maker's own objects or any other collection. */
+    public static function unwrapItems(mixed $items): mixed
+    {
+        $items = self::_unwrap($items);
+
+        return is_array($items) ? array_map(self::_unwrap(...), $items) : $items;
+    }
+
+    private static function _unwrap(mixed $value): mixed
+    {
+        // Looping over a row returns its output values, so read what's stored instead.
+        if ($value instanceof DualAccessMap || $value instanceof Enumerable) {
+            return $value->all();
+        }
+
+        return $value instanceof Traversable ? iterator_to_array($value) : $value;
+    }
+
     private static function _restoreOrder(mixed $items, mixed $order): mixed
     {
         if (!is_array($items) || !is_array($order)) {
@@ -655,7 +797,9 @@ class TableValue
                 'options' => [],
             ];
 
-            if (self::columnType($type)->hasOptions()) {
+            $columnType = self::columnType($type);
+
+            if ($columnType->hasOptions() || $columnType instanceof Missing) {
                 $next['options'] = self::normalizeOptions($column['options'] ?? []);
             }
 
@@ -839,6 +983,48 @@ class TableValue
         return $resolved === $html ? $html : self::sanitizeRichText($resolved);
     }
 
+    /** Whether a locale reads every date and time, without a month over 12 rolling into the next year. */
+    private static function _isDateLocale(array $cells, string $locale): bool
+    {
+        foreach ($cells as $cell) {
+            $isDate = DateTimeHelper::toDateTime(['locale' => $locale] + $cell, false, false);
+
+            if (!$isDate || (DateTime::getLastErrors()['warning_count'] ?? 0) > 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolve Craft reference tags at the start of link addresses, such as `{entry:123:url}`.
+     * Purification encodes their braces, so Craft can't find them in saved cells.
+     */
+    public static function resolveRichTextRefTags(string $html, ?int $siteId = null): string
+    {
+        if (stripos($html, '%7B') === false) {
+            return $html;
+        }
+
+        return preg_replace_callback(
+            '/(<a\b[^>]*?\shref=")([^"]*)"/',
+            fn(array $link): string => $link[1] . preg_replace_callback(
+                '/^%7B(?:[^%]|%(?!7[BD]))++%7D/i',
+                function(array $matches) use ($siteId): string {
+                    // The reference can hold a slug in any language. A fallback keeps its own encoding.
+                    [$ref, $fallback] = preg_split('/(?=%7C)/i', substr(Html::decode($matches[0]), 3, -3), 2) + [1 => ''];
+                    $tag = '{' . rawurldecode($ref) . str_ireplace(['%7C', '%3A', '%20'], ['|', ':', ' '], $fallback) . '}';
+                    $resolved = Craft::$app->getElements()->parseRefs($tag, $siteId);
+
+                    return $resolved === $tag ? $matches[0] : Html::encode($resolved);
+                },
+                $link[2],
+            ) . '"',
+            $html,
+        );
+    }
+
     /**
      * CraftLink's URL fragments are not ref tags. Convert them only for output
      * so saved cells keep their stable IDs after URI changes.
@@ -848,16 +1034,18 @@ class TableValue
         $resolved = [];
         $refHandles = array_map(fn(string $refHandle) => preg_quote($refHandle, '/'), array_keys(TableMakerField::richTextLinkElementTypes()));
 
-        if ($refHandles === []) {
-            return $html;
-        }
-
         // Purification has normalized attribute quotes. Match anchor attributes
         // only, leaving reference-like text in prose and code samples untouched.
         return preg_replace_callback(
-            '/(<a\b[^>]*?\shref=")([^"?#{}]*)(\?[^"#{}]*)?(#[^"#{}]*)?(?:#|%23)(' . implode('|', $refHandles) . '):(\d+)(?:@(\d+))?(?::url)?"/',
+            '/(<a\b[^>]*?\shref=")([^"?#{}]*)(\?[^"#{}]*)?(#[^"#{}]*)?(?:#|%23)(?:(' . (implode('|', $refHandles) ?: '(?!)') . '):(\d+)(?:@(\d+))?(?::url)?|(?(4)|(?<=#))\w+:\d+(?:@\d+(?::url)?|:url))"/',
             function(array $matches) use ($defaultSiteId, &$resolved): string {
                 [, $prefix, $url, $query, $fragment, $type, $id, $siteId] = array_pad($matches, 8, '');
+
+                // Links whose type is no longer registered keep their saved URL too.
+                if ($type === '') {
+                    return $prefix . $url . $query . $fragment . '"';
+                }
+
                 $ref = '{' . $type . ':' . $id . ($siteId !== '' ? '@' . $siteId : '') . ':url}';
                 $currentUrl = $resolved[$ref] ??= Craft::$app->getElements()->parseRefs($ref, $defaultSiteId);
 
@@ -869,12 +1057,7 @@ class TableValue
                 // Keep custom suffixes, but let the element own its current route
                 // parameters (e.g. ?p=news/updated) and any intrinsic fragment.
                 if ($query !== '') {
-                    $currentQuery = parse_url($currentUrl, PHP_URL_QUERY);
-                    $currentUrl = UrlHelper::urlWithParams($currentUrl, Html::decode(ltrim($query, '?')));
-
-                    if ($currentQuery) {
-                        $currentUrl = UrlHelper::urlWithParams($currentUrl, $currentQuery);
-                    }
+                    $currentUrl = self::_withSavedQuery($currentUrl, Html::decode(ltrim($query, '?')));
                 }
 
                 if ($fragment !== '' && !parse_url($currentUrl, PHP_URL_FRAGMENT)) {
@@ -887,15 +1070,51 @@ class TableValue
         );
     }
 
+    /**
+     * Add a link's saved parameters to its element's current URL, unless the URL has its own.
+     * Parsing them with PHP would rename `filter.size` and drop repeated names.
+     */
+    private static function _withSavedQuery(string $url, string $query): string
+    {
+        $name = fn(string $param): string => strtok(urldecode(explode('=', $param, 2)[0]), '[') ?: '';
+        [$url, $fragment] = array_pad(explode('#', $url, 2), 2, null);
+        [$path, $currentQuery] = array_pad(explode('?', $url, 2), 2, '');
+        $params = array_filter(explode('&', $currentQuery), fn(string $param): bool => $param !== '');
+        $currentNames = array_map($name, $params);
+
+        foreach (explode('&', $query) as $param) {
+            if ($param !== '' && !in_array($name($param), $currentNames, true)) {
+                $params[] = $param;
+            }
+        }
+
+        return $path . ($params ? '?' . implode('&', $params) : '') . ($fragment !== null ? "#$fragment" : '');
+    }
+
     /** Keep the cell contract as HTML text while enforcing the vocabulary of Table Maker's toolbar options. */
     public static function sanitizeRichText(string $value): string
     {
-        return HtmlPurifier::process($value, [
+        return (self::$_richTextPurifier ??= self::_createRichTextPurifier())->purify($value);
+    }
+
+    /**
+     * The same purifier as `HtmlPurifier::process()` makes. That builds its configuration on every call, which takes
+     * several times longer than cleaning a cell.
+     */
+    private static function _createRichTextPurifier(): BasePurifier
+    {
+        $config = HTMLPurifier_Config::create([
             'HTML.Allowed' => self::RICH_TEXT_ALLOWED_HTML,
             'Attr.AllowedFrameTargets' => ['_blank'],
             'Attr.AllowedRel' => ['noopener', 'noreferrer'],
             'HTML.TargetNoopener' => true,
             'HTML.TargetNoreferrer' => true,
+            'Cache.SerializerPath' => Craft::$app->getRuntimePath(),
+            'Cache.SerializerPermissions' => 0775,
         ]);
+        $config->autoFinalize = false;
+        HtmlPurifier::configure($config);
+
+        return new BasePurifier($config);
     }
 }

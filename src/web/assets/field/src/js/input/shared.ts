@@ -1,5 +1,5 @@
 import type { Colspans, ColumnDefinition, TableColumn, TableMakerSettings } from './types.js';
-import { columnTypeHasOptions, columnTypeSettings, craftTypeToPk, isCustomCellType } from './columnTypeMap.js';
+import { columnTypeHasOptions, columnTypeKeepsOptions, columnTypeSettings, craftTypeToPk, isCustomCellType } from './columnTypeMap.js';
 import { defaultSelectValue, normalizeDropdownOptions, toPkSelectOptions } from './options.js';
 import type {
     PkEditableTableColumn,
@@ -69,6 +69,13 @@ export const normalizeDateForEditor = (value: unknown): string => {
     }
 
     return '';
+};
+
+/** The user's Week Start Day in Craft, for pk-date-picker. `auto` follows the language. */
+export const craftFirstDayOfWeek = (): string => {
+    const day = typeof Craft === 'undefined' ? undefined : Craft.datepickerOptions?.firstDay;
+
+    return ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][Number(day ?? NaN)] ?? 'auto';
 };
 
 /** pk-time-picker options use `HH:MM` — accept ISO times and Craft time strings. */
@@ -180,12 +187,16 @@ export const seedColumns = (settings: TableMakerSettings): ColumnDefinition[] =>
             _id: key,
             heading: String(col.heading ?? ''),
             width: String(col.width ?? ''),
-            align: String(col.align || 'left'),
+            align: String(col.align ?? ''),
             type: String(col.type || 'singleline'),
             options: normalizeDropdownOptions(col.options),
         };
     });
 };
+
+/** Whether a native number input can show a value. It shows anything else as blank. */
+export const isNumberInputValue = (value: unknown): boolean => value == null || value === ''
+    || (/^-?(\d+|\d*\.\d+)(e[+-]?\d+)?$/i.test(String(value)) && Number.isFinite(Number(value)));
 
 /** Mirrors the PHP column types' editor values, so the submitted blob only changes with edits. */
 export const normalizeCellForEditor = (type: string | undefined, value: unknown): unknown => {
@@ -213,17 +224,25 @@ export const normalizeCellForEditor = (type: string | undefined, value: unknown)
         return '';
     }
 
+    // A column changed from Checkbox or Lightswitch holds booleans → `1` or blank, not "true" or "false".
+    // Dropdowns keep them, as they match options with the values `true` and `false`.
+    if (typeof value === 'boolean' && input !== 'select') {
+        return value ? '1' : '';
+    }
+
     return value;
 };
 
 export const defaultCellValue = (column: ColumnDefinition | undefined): unknown => {
     const type = column?.type || 'singleline';
+    const defaultValue = columnTypeSettings(type)?.defaultValue ?? '';
 
-    if (columnTypeHasOptions(type)) {
+    // A type's own default comes first. Without one, start with the default or first option.
+    if (defaultValue === '' && columnTypeHasOptions(type)) {
         return defaultSelectValue(column?.options);
     }
 
-    return columnTypeSettings(type)?.defaultValue ?? '';
+    return defaultValue;
 };
 
 export const seedContentRows = (
@@ -519,10 +538,12 @@ export const serializeValueBlob = (
 
         // Preserve formatting even when the corresponding editor controls are hidden.
         next.width = column.width;
-        next.align = column.align || 'left';
+        next.align = column.align;
 
-        if (columnTypeHasOptions(craftType)) {
-            next.options = normalizeDropdownOptions(column.options);
+        const options = normalizeDropdownOptions(column.options);
+
+        if (columnTypeKeepsOptions(craftType, options)) {
+            next.options = options;
         }
 
         outColumns[key] = next;
@@ -618,4 +639,13 @@ export const columnSchemaTableColumns = (settings: TableMakerSettings): PkEditab
     });
 
     return columns;
+};
+
+/**
+ * Keep a control as the field set it up when the browser goes back to the page. These controls have
+ * no name, so the browser could give one the rows of another table, or of an older visit.
+ */
+export const ignoreRestoredState = (control: HTMLElement): void => {
+    // Plugin Kit's form controls call this with what the browser saved.
+    Object.assign(control, { restoreFormState: () => undefined });
 };

@@ -51,6 +51,11 @@
     opacity: 0.65;
 }
 
+/* A read-only cell can't be opened to see the rest. */
+.tm-richtext-cell:disabled .tm-richtext-preview {
+    max-height: none;
+}
+
 .tm-richtext-cell:hover,
 .tm-richtext-cell:active,
 .tm-richtext-cell:focus {
@@ -100,6 +105,19 @@
 .tm-richtext-preview ol {
     margin: var(--pk-spacing-1, 0.25rem) 0;
     padding-inline-start: 1.5rem;
+}
+
+/* Craft's control panel reset removes bullets, so match CKEditor's here. */
+.tm-richtext-preview ul {
+    list-style-type: disc;
+}
+
+.tm-richtext-preview ul ul {
+    list-style-type: circle;
+}
+
+.tm-richtext-preview ul ul ul {
+    list-style-type: square;
 }
 
 .tm-richtext-preview-link {
@@ -152,12 +170,38 @@
     --pk-dialog-max-width: 52rem;
 }
 
+/* CKEditor keeps its toolbar and link balloon in place by watching what scrolls around it, but it
+   can't see into the dialog's shadow root. Scroll the slotted content instead of the dialog's body. */
+.tm-richtext-dialog::part(body) {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* A transform would make CKEditor's fixed toolbar relative to the panel instead of the window. */
+.tm-richtext-dialog::part(panel) {
+    transform: none;
+}
+
 .tm-richtext-dialog-body {
     min-width: min(49rem, 100%);
+    min-height: 0;
+    padding: 1rem;
+    overflow: auto;
+    /* Keeps the caret clear of the toolbar when moving up through the text. The 2rem
+       leaves room for the caret in a very short window, such as at 400% zoom. */
+    scroll-padding-top: min(4rem, 100% - 2rem);
 }
 
 .tm-richtext-dialog-body .ck-editor__editable {
     min-height: 14rem;
+}
+
+/* Craft pads bulleted lists on the left for right-to-left text too, which cuts off the bullets. */
+.tm-richtext-dialog-body .ck.ck-content[dir="rtl"] ul,
+.tm-richtext-inline-source.ck.ck-content[dir="rtl"] ul {
+    padding-inline: 40px 0;
 }
 
 .tm-richtext-source {
@@ -227,4 +271,22 @@
     right: auto;
     bottom: auto;
     overflow: visible;
+}
+
+/* CKEditor's keyboard help uses the whole window, so reset the popover box here too. */
+.tm-richtext-dialog .ck-dialog-overlay[popover] {
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+}
+
+/* Craft sets the menu's position and shows it. These are the native popover styles it doesn't set. */
+.tm-richtext-dialog > .menu[popover] {
+    margin: 0;
+    bottom: auto;
+    border: 0;
+    color: inherit;
 }

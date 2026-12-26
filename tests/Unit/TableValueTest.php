@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 use Twig\Environment;
 use Twig\Loader\ArrayLoader;
+use craft\elements\Entry;
+use Twig\Markup;
 use craft\elements\GlobalSet;
 use craft\fieldlayoutelements\CustomField;
+use craft\fields\data\MultiOptionsFieldData;
+use craft\fields\data\SingleOptionFieldData;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
 use craft\helpers\Html;
+use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\web\View;
 use verbb\tablemaker\fields\TableMakerField;
@@ -167,6 +172,113 @@ describe('TableValue normalize + storage', function() {
         expect($error)->not->toBeEmpty();
     })->with(['text' => ['not a number'], 'overflow' => ['1e309'], 'infinity' => [INF], 'nan' => [NAN]]);
 
+    it('keeps columns and rows taken from another table', function(Closure $build) {
+        $link = '<p><a href="#entry:1:url">Read</a></p>';
+        $source = TableValue::normalize([
+            'columns' => [['heading' => 'Plan', 'type' => 'singleline'], ['heading' => 'More', 'type' => 'richtext']],
+            'rows' => [['Basic', $link], ['Pro', $link], ['Team', $link]],
+        ], true);
+        $expected = $source->rowsArray();
+        unset($expected['row1']);
+
+        $value = TableValue::normalize($build($source) + ['caption' => 'New']);
+
+        expect($value->columnsArray())->toBe($source->columnsArray())
+            ->and($value->rowsArray())->toBe($expected)
+            ->and($value->caption)->toBe('New');
+    })->with([
+        'row objects' => [fn($table) => ['columns' => $table->columnsArray(), 'rows' => array_filter(iterator_to_array($table->rows), fn($row) => $row['col0'] !== 'Pro')]],
+        'both collections' => [function($table) {
+            unset($table->rows['row1']);
+
+            return ['columns' => $table->columns, 'rows' => $table->rows];
+        }],
+        'the columns only' => [fn($table) => ['columns' => $table->columns, 'rows' => array_filter($table->rowsArray(), fn($row) => $row['col0'] !== 'Pro')]],
+        'a Laravel collection' => [fn($table) => ['columns' => collect($table->columns), 'rows' => collect($table->rows)->filter(fn($row) => $row['col0'] !== 'Pro')]],
+        'a filtered iterator' => [fn($table) => ['columns' => $table->columnsArray(), 'rows' => new CallbackFilterIterator($table->rows->getIterator(), fn($row) => $row['col0'] !== 'Pro')]],
+        'a row and an array' => [fn($table) => ['columns' => $table->columnsArray(), 'rows' => ['row0' => $table->rows['row0'], 'row2' => $table->rowsArray()['row2']]]],
+    ]);
+
+    it('accepts collections assigned to a table', function() {
+        $table = TableValue::normalize([
+            'columns' => [['heading' => 'Plan', 'type' => 'singleline']],
+            'rows' => [['Basic'], ['Pro'], ['Team']],
+        ], true);
+        $columns = $table->columnsArray();
+        $columns['col0']['heading'] = 'Tier';
+
+        $table['columns'] = collect($columns);
+        $table['rows'] = collect($table->rows)->filter(fn($row) => $row['col0'] !== 'Pro');
+
+        expect($table->columnsArray())->toBe($columns)
+            ->and($table->rowsArray())->toBe(['row0' => ['col0' => 'Basic'], 'row2' => ['col0' => 'Team']]);
+
+        $table['rows'] = array_map(fn($row) => collect($row), $table->rowsArray());
+        expect($table->rowsArray())->toBe(['row0' => ['col0' => 'Basic'], 'row2' => ['col0' => 'Team']]);
+    });
+
+    it('compares tables, rows and columns by their content', function() {
+        $build = function(string $last = 'Team', ?int $siteId = 1) {
+            $data = TableValue::normalize([
+                'columns' => [['heading' => 'Plan', 'type' => 'singleline']],
+                'rows' => [['Basic'], ['Pro'], [$last]],
+            ], true);
+            $data->siteId = $siteId;
+
+            return $data;
+        };
+
+        expect($build() == $build())->toBeTrue()
+            ->and($build() == $build('Agency'))->toBeFalse()
+            ->and($build()->rows == $build()->rows)->toBeTrue()
+            ->and($build()->rows['row0'] == $build()->rows['row0'])->toBeTrue()
+            ->and($build()->rows['row0'] == $build()->rows['row1'])->toBeFalse()
+            ->and(in_array($build(), [$build('Agency'), $build()]))->toBeTrue()
+            ->and(unserialize(serialize($build())) == $build())->toBeTrue();
+    });
+
+    it('compares and links tables cached by earlier versions', function() {
+        // A table serialized by 5.3.0, whose row holds the table itself.
+        $cached = unserialize(str_replace('~', "\0", 'O:38:"verbb\tablemaker\models\TableMakerData":5:{s:7:"columns";O:37:"verbb\tablemaker\models\DualAccessMap":2:{s:44:"~verbb\tablemaker\models\DualAccessMap~items";a:1:{s:4:"col0";a:5:{s:7:"heading";s:4:"Plan";s:4:"type";s:10:"singleline";s:5:"width";s:0:"";s:5:"align";s:0:"";s:7:"options";a:0:{}}}s:44:"~verbb\tablemaker\models\DualAccessMap~order";a:1:{i:0;s:4:"col0";}}s:4:"rows";O:37:"verbb\tablemaker\models\DualAccessMap":2:{s:44:"~verbb\tablemaker\models\DualAccessMap~items";a:1:{s:4:"row0";O:32:"verbb\tablemaker\models\TableRow":3:{s:44:"~verbb\tablemaker\models\DualAccessMap~items";a:1:{s:4:"col0";s:5:"Basic";}s:44:"~verbb\tablemaker\models\DualAccessMap~order";a:1:{i:0;s:4:"col0";}s:40:"~verbb\tablemaker\models\TableRow~_table";r:1;}}s:44:"~verbb\tablemaker\models\DualAccessMap~order";a:1:{i:0;s:4:"row0";}}s:7:"caption";s:0:"";s:6:"siteId";i:1;s:8:"colspans";a:0:{}}'));
+        $current = TableValue::normalize([
+            'columns' => [['heading' => 'Plan', 'type' => 'singleline']],
+            'rows' => [['Basic']],
+        ], true);
+        $current->siteId = 1;
+
+        expect($cached == $current)->toBeTrue()
+            ->and((new ReflectionProperty($cached->rows['row0'], '_siteId'))->getValue($cached->rows['row0']))->toBe(1);
+    });
+
+    it('keeps rows in step with their table, but not with a copy of it', function() {
+        $data = TableValue::normalize([
+            'columns' => [['heading' => 'Plan', 'type' => 'singleline']],
+            'rows' => [['Basic']],
+        ], true);
+        $row = $data->rows['row0'];
+        $read = function(string $property) use ($row) {
+            return (new ReflectionProperty($row, $property))->getValue($row);
+        };
+
+        $copy = clone $data;
+        $copy->siteId = 5;
+        $copy['columns'] = [];
+        expect($data->siteId)->toBeNull()
+            ->and($data->columnsArray())->toHaveCount(1);
+
+        // The site is set after the table is built, and columns can be replaced.
+        $data->siteId = 2;
+        $data['columns'] = ['col0' => ['heading' => 'Tier', 'type' => 'richtext']];
+        expect($read('_siteId'))->toBe(2)
+            ->and($read('_columns')->all()['col0']['heading'])->toBe('Tier')
+            ->and($copy->siteId)->toBe(5);
+
+        // Rows can outlast the table they came from.
+        unset($data);
+        expect($read('_siteId'))->toBe(2)
+            ->and($row['col0'])->toBe('Basic');
+    });
+
     it('reserves existing named identities before repairing inserted keys', function() {
         $data = TableValue::normalize([
             'columns' => [
@@ -286,6 +398,31 @@ describe('TableValue normalize + storage', function() {
             Craft::$app->setTimeZone($original);
         }
     })->with(['UTC', 'Australia/Melbourne', 'America/New_York', 'Pacific/Apia']);
+
+    it('saves the option value of objects given to dropdown cells', function(mixed $value, string $expected) {
+        $data = TableValue::normalize([
+            'columns' => [['heading' => 'Size', 'type' => 'select', 'options' => [['label' => 'Large', 'value' => 'lg']]]],
+            'rows' => [[$value]],
+        ]);
+
+        expect($data->rows['row0']['col0'])->toBe($expected)
+            ->and(TableValue::normalize($data->toStorage())->rows['row0']['col0'])->toBe($expected);
+    })->with([
+        'a Dropdown field' => [new SingleOptionFieldData('Large', 'lg', true, true), 'lg'],
+        'a Dropdown field with nothing selected' => [new SingleOptionFieldData(null, null, true, false), ''],
+        'captured Twig text' => [new Markup('lg', 'UTF-8'), 'lg'],
+        'another object' => [new MultiOptionsFieldData([]), ''],
+    ]);
+
+    it('saves the option value of objects given to number cells', function(?string $value, ?string $expected) {
+        $data = TableValue::normalize([
+            'columns' => [['heading' => 'Seats', 'type' => 'number']],
+            'rows' => [[new SingleOptionFieldData($value, $value, true, true)]],
+        ]);
+
+        expect($data->rows['row0']['col0'])->toBe($expected)
+            ->and(TableValue::normalize($data->toStorage())->rows['row0']['col0'])->toBe($expected);
+    })->with(['a number' => ['5', '5'], 'nothing selected' => [null, null]]);
 
     it('preserves literal dropdown values that resemble emoji shortcodes', function() {
         $value = TableValue::normalize([
@@ -581,6 +718,88 @@ describe('Table Maker Craft lifecycle', function() {
         expect($html)->toContain('&quot;editColumnsPosition&quot;:&quot;tableHeader&quot;');
     });
 
+    it('encodes the initial editor value the way the browser does', function() {
+        Tests\Support\CpRequestContext::activate('entries');
+        $field = new TableMakerField(['name' => 'Separators', 'handle' => 'separators']);
+        $text = "Soft\u{2028}break\u{2029}/ é";
+        $html = $field->getInputHtml(TableValue::normalize([
+            'columns' => [['heading' => $text, 'type' => 'singleline']],
+            'rows' => [],
+        ]), null);
+
+        // A different spelling of the same value makes Craft save a draft as soon as the entry opens.
+        preg_match('/class="table-maker-field"[^>]*value="([^"]*)"/', $html, $matches);
+        expect(html_entity_decode($matches[1] ?? ''))->toContain('"heading":"' . $text . '"');
+    });
+
+    it('sanitises rich text the same way each time, whatever else is sanitised in between', function() {
+        $html = '<h2>Title</h2><p class="lead">Some <b>bold</b> <script>x</script><a href="https://example.test" target="_blank" rel="nofollow">link</a></p>';
+        $expected = craft\helpers\HtmlPurifier::process($html, [
+            'HTML.Allowed' => 'p,br,strong,b,em,i,u,s,sub,sup,code,a[href|title|target|rel],ul,ol,li',
+            'Attr.AllowedFrameTargets' => ['_blank'],
+            'Attr.AllowedRel' => ['noopener', 'noreferrer'],
+            'HTML.TargetNoopener' => true,
+            'HTML.TargetNoreferrer' => true,
+        ]);
+
+        expect(TableValue::sanitizeRichText($html))->toBe($expected);
+        craft\helpers\HtmlPurifier::process($html, ['HTML.Allowed' => 'h2']);
+        expect(TableValue::sanitizeRichText('<ul><li>One</ul>'))->toBe('<ul><li>One</li></ul>')
+            ->and(TableValue::sanitizeRichText($html))->toBe($expected);
+    });
+
+    it('sends the translations the field input uses to the browser', function() {
+        Tests\Support\CpRequestContext::activate('entries');
+        $view = Craft::$app->getView();
+        $language = Craft::$app->language;
+        $translate = static function(yii\i18n\MissingTranslationEvent $event): void {
+            $event->translatedMessage = 'de:' . $event->message;
+        };
+        $source = Craft::$app->getI18n()->getMessageSource('tablemaker');
+        $source->on(yii\i18n\MessageSource::EVENT_MISSING_TRANSLATION, $translate);
+
+        try {
+            Craft::$app->language = 'de';
+            $view->startJsBuffer();
+            (new TableMakerField(['name' => 'Translated', 'handle' => 'translated']))->getInputHtml(null, null);
+            $js = (string)$view->clearJsBuffer(false);
+        } finally {
+            $source->off(yii\i18n\MessageSource::EVENT_MISSING_TRANSLATION, $translate);
+            Craft::$app->language = $language;
+        }
+
+        // Every message the scripts look up has to be in the plugin's own list.
+        $scripts = '';
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2) . '/src/web/assets/field/src/js', FilesystemIterator::SKIP_DOTS)) as $file) {
+            $scripts .= str_ends_with($file->getPathname(), '.test.ts') ? '' : file_get_contents($file->getPathname());
+        }
+        preg_match_all("/Craft\\.t\\(\\s*'tablemaker',\\s*'([^']+)'/", $scripts, $matches);
+
+        expect($matches[1])->not->toBeEmpty();
+        foreach (array_unique($matches[1]) as $message) {
+            expect($js)->toContain(craft\helpers\Json::encode($message) . '] = ' . craft\helpers\Json::encode('de:' . $message));
+        }
+    });
+
+    it('connects the field name, instructions and errors to the table', function() {
+        Tests\Support\CpRequestContext::activate('entries');
+        $field = new TableMakerField([
+            'name' => 'Described table',
+            'handle' => 'describedTable',
+            'describedBy' => 'describedTable-errors describedTable-instructions',
+        ]);
+
+        expect($field->getInputHtml(null, null))
+            ->toContain('id="describedTable"')
+            ->toContain('role="group"')
+            ->toContain('aria-labelledby="describedTable-label"')
+            ->toContain('aria-describedby="describedTable-errors describedTable-instructions"');
+
+        $field->describedBy = null;
+
+        expect($field->getInputHtml(null, null))->not->toContain('aria-describedby');
+    });
+
     it('passes the rich text editing mode to the field input', function() {
         Tests\Support\CpRequestContext::activate('entries');
         $field = new TableMakerField([
@@ -593,6 +812,28 @@ describe('Table Maker Craft lifecycle', function() {
 
         expect($html)->toContain('&quot;richTextEditingMode&quot;:&quot;inline&quot;');
     });
+
+    it('passes the language of the text to the field input', function(string $language, string $expected) {
+        Tests\Support\CpRequestContext::activate('entries');
+        $field = new TableMakerField(['name' => 'Site table', 'handle' => 'siteTable']);
+        $site = Craft::$app->getSites()->getPrimarySite();
+        $original = $site->getLanguage(false);
+        $site->setLanguage($language);
+
+        try {
+            $html = $field->getInputHtml(null, new craft\elements\Entry(['siteId' => $site->id]));
+        } finally {
+            $site->setLanguage($original);
+        }
+
+        expect($html)->toContain('&quot;content&quot;:&quot;' . $expected . '&quot;');
+    })->with([
+        'left to right' => ['fr-CA', 'fr-CA'],
+        'right to left' => ['he', 'he'],
+        // CKEditor doesn't recognise `ar-SA` as right to left.
+        'right to left with a region' => ['ar-SA', 'ar'],
+        'left to right, but not to CKEditor' => ['ku', 'ku-Latn'],
+    ]);
 
     it('passes the rich text toolbar to the field input', function() {
         Tests\Support\CpRequestContext::activate('entries');
@@ -620,6 +861,21 @@ describe('Table Maker Craft lifecycle', function() {
         expect($html)->toMatch('/<input type="hidden" name="[^"]*richTextToolbar" value="">/')
             ->and($html)->toMatch('/<input type="hidden" name="[^"]*richTextToolbar\[\]" value="code">/')
             ->and($html)->not->toContain('value="bold"');
+    });
+
+    it('preserves the rich text link types through the settings form while CKEditor is unavailable', function() {
+        Tests\Support\CpRequestContext::activate('settings/fields');
+        $field = new TableMakerField([
+            'name' => 'Linked rich table',
+            'handle' => 'linkedRichTable',
+            'richTextLinkTypes' => ['entry'],
+        ]);
+
+        $html = $field->getSettingsHtml();
+
+        expect($html)->toMatch('/<input type="hidden" name="[^"]*richTextLinkTypes" value="">/')
+            ->and($html)->toMatch('/<input type="hidden" name="[^"]*richTextLinkTypes\[\]" value="entry">/')
+            ->and($html)->not->toContain('value="category"');
     });
 
     it('keeps rich text labelled but unavailable when CKEditor is not enabled', function() {
@@ -688,6 +944,91 @@ describe('Table Maker Craft lifecycle', function() {
             ->and($saved)->toBeInstanceOf(TableMakerField::class)
             ->and($saved->richTextToolbar)->toBe(['code'])
             ->and($saved->allowedColumnTypes)->toBe(['richtext']);
+    });
+
+    it('gives number cells the same editor values as the browser', function() {
+        $values = [true, false, '1,234.50', '$45', '12', ' 1.5e3 ', '1e999', '', null];
+        $number = TableValue::columnType('number');
+
+        expect(array_map($number->getEditorValue(...), $values))
+            ->toBe(['1', '', '1,234.50', '$45', '12', ' 1.5e3 ', '1e999', '', '']);
+    });
+
+    it('gives a leftover tick the same editor value as the browser', function(string $type, array $expected) {
+        expect(array_map(TableValue::columnType($type)->getEditorValue(...), [true, false]))->toBe($expected);
+    })->with([
+        ['singleline', ['1', '']],
+        ['multiline', ['1', '']],
+        ['heading', ['1', '']],
+        ['email', ['1', '']],
+        ['checkbox', [true, false]],
+        ['lightswitch', [true, false]],
+        ['select', [true, false]],
+    ]);
+
+    it('saves ticks and numbers with spaces around them in a Number column', function() {
+        $number = TableValue::columnType('number');
+        $values = array_map($number->normalizeValue(...), [true, false, "\u{00A0}7\u{2009}", ' 1.5 ', "\u{00A0}", '1,234.50', "1\u{00A0}234"]);
+
+        expect($values)->toBe(['1', null, '7', '1.5', null, '1,234.50', "1\u{00A0}234"]);
+    });
+
+    it('keeps submitted column types when the only allowed type is unavailable', function() {
+        $field = new TableMakerField(['name' => 'Rich table', 'handle' => 'richTable', 'allowedColumnTypes' => ['richtext']]);
+        $payload = [
+            'columns' => [
+                'col0' => ['heading' => 'Plan', 'type' => 'singleline'],
+                'col1' => ['heading' => 'Term', 'type' => 'select', 'options' => [['label' => 'Monthly', 'value' => 'monthly']]],
+            ],
+            'rows' => ['row0' => ['col0' => 'Up to <10 seats & more', 'col1' => 'monthly']],
+        ];
+
+        // CKEditor isn't installed here, so the editor offers every other type.
+        expect($field->getAllowedColumnTypeOptions())->toHaveKeys(['singleline', 'select']);
+
+        $value = $field->normalizeValueFromRequest(json_encode($payload, JSON_THROW_ON_ERROR), null);
+        expect(array_column($value->columnsArray(), 'type'))->toBe(['singleline', 'select'])
+            ->and($value->columnsArray()['col1']['options'])->toHaveCount(1)
+            ->and($value->rowsArray()['row0']['col0'])->toBe('Up to <10 seats & more');
+    });
+
+    it('reads dates typed in 5.0 the same way whoever saves them', function(string $language, array $typed, array $expected) {
+        $cell = fn(string $type, string $text, ?string $locale) => array_filter([$type => $text, 'locale' => $locale, 'timezone' => 'Australia/Sydney']);
+        $stored = TableValue::withDateLocales(Json::encode([
+            'columns' => [['heading' => 'Date', 'type' => 'date'], ['heading' => 'Time', 'type' => 'time'], ['heading' => 'Text', 'type' => 'singleline']],
+            'rows' => array_map(fn(array $row) => [$cell('date', $row[0], $row[2] ?? null), $cell('time', $row[1], $row[2] ?? null), 'Kept'], $typed),
+        ]), $language);
+        $rows = TableValue::normalize($stored)->rowsArray();
+
+        expect(array_map(array_values(...), array_values($rows)))
+            ->toBe(array_map(fn(array $row) => [...$row, 'Kept'], $expected));
+    })->with([
+        'French site' => ['fr', [['05/09/2026', '19:05']], [['2026-09-05', '19:05']]],
+        'US site' => ['en-US', [['9/5/2026', '7:05 PM']], [['2026-09-05', '19:05']]],
+        'Danish site' => ['da', [['05.09.2026', '19.05']], [['2026-09-05', '19:05']]],
+        'locale on another row' => ['fr', [['9/5/2026', '7:05 PM'], ['9/6/2026', '7:05 PM', 'en-US']], [['2026-09-05', '19:05'], ['2026-09-06', '19:05']]],
+        'US dates on a French site' => ['fr', [['9/5/2026', '7:05 PM'], ['9/16/2026', '7:05 PM']], [['2026-09-05', '19:05'], ['2026-09-16', '19:05']]],
+        'French dates on a US site' => ['en-US', [['05/09/2026', '19:05'], ['16/09/2026', '19:05']], [['2026-09-05', '19:05'], ['2026-09-16', '19:05']]],
+        'German dates on a Swedish site' => ['sv', [['05.09.2026', '19:05']], [['2026-09-05', '19:05']]],
+        'a time without AM or PM on a US site' => ['en-US', [['9/5/2026', '7:05 PM'], ['9/6/2026', '9:05']], [['2026-09-05', '19:05'], ['2026-09-06', '09:05']]],
+        'Australian times on a Spanish site' => ['es', [['5/9/2026', '7:05 pm']], [['2026-09-05', '19:05']]],
+    ]);
+
+    it('reads dates stored by 5.0 in the language of the entry\'s site', function() {
+        $locale = Craft::$app->getFormattingLocale();
+        Craft::$app->set('formattingLocale', Craft::$app->getI18n()->getLocaleById('fr'));
+
+        try {
+            $entry = new Entry(['siteId' => Craft::$app->getSites()->getPrimarySite()->id]);
+            $value = (new TableMakerField(['handle' => 'schedule']))->normalizeValue([
+                'columns' => [['heading' => 'Date', 'type' => 'date']],
+                'rows' => [[['date' => '9/5/2026', 'timezone' => 'America/Los_Angeles']]],
+            ], $entry);
+
+            expect($value->rowsArray()['row0']['col0'])->toBe('2026-09-05');
+        } finally {
+            Craft::$app->set('formattingLocale', $locale);
+        }
     });
 
     it('rejects oversized request shapes before canonical expansion', function() {
@@ -827,6 +1168,23 @@ describe('Table Maker Craft lifecycle', function() {
         expect((string)$submitted->getTable())->toContain('width="37%"')->toContain('text-align: right');
     })->with([[false, false], [true, false], [false, true]]);
 
+    it('keeps a blank alignment when another part of the table is edited', function(bool $alignment) {
+        $field = new TableMakerField([
+            'name' => 'Blank alignment', 'handle' => 'blankAlignment', 'enableAlignmentColumn' => $alignment,
+        ]);
+        $value = TableValue::normalize([
+            'columns' => [['heading' => 'Plan', 'type' => 'singleline'], ['heading' => 'Price', 'type' => 'singleline', 'align' => 'right']],
+            'rows' => [['Before', '10']],
+        ]);
+        $method = new ReflectionMethod($field, 'serializeEditorValue');
+        $payload = $method->invoke($field, $value->columnsArray(), $value->rowsArray(), '');
+        $submitted = $field->normalizeValueFromRequest(str_replace('Before', 'After', $payload), null);
+
+        expect($submitted->columns[0]['align'])->toBe('');
+        expect($submitted->columns[1]['align'])->toBe('right');
+        expect((string)$submitted->getTable())->toContain('<td>After</td>')->toContain('text-align: right;">10</td>');
+    })->with([false, true]);
+
     it('keeps legacy float spelling identical in the editor settings and hidden baseline', function() {
         Tests\Support\CpRequestContext::activate('content/entries');
         $field = new TableMakerField(['name' => 'Numbers', 'handle' => 'numbers']);
@@ -852,7 +1210,7 @@ describe('Table Maker Craft lifecycle', function() {
 
         expect($method->invoke($field, [], [], ''))->toBe('{"columns":{},"rows":{}}');
         expect($method->invoke($field, ['col0' => ['heading' => '', 'type' => 'singleline']], [], ''))
-            ->toBe('{"columns":{"col0":{"heading":"","type":"singleline","width":"","align":"left"}},"rows":{}}');
+            ->toBe('{"columns":{"col0":{"heading":"","type":"singleline","width":"","align":""}},"rows":{}}');
     });
 
     it('exposes ordered, scalar rows through the actual GraphQL field resolver', function() {

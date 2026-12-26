@@ -74,6 +74,7 @@ class RichText extends ColumnType
         }
 
         $html = TableValue::resolveRichTextLinks(TableValue::sanitizeRichText($text), $siteId);
+        $html = TableValue::resolveRichTextRefTags($html, $siteId);
         $html = Craft::$app->getElements()->parseRefs($html, $siteId);
 
         // Reference attributes are dynamic content, so enforce the same
@@ -85,6 +86,13 @@ class RichText extends ColumnType
     {
         $text = parent::getSearchKeywords($value);
 
-        return $text !== '' ? trim(Html::decode(strip_tags($text))) : '';
+        if ($text === '') {
+            return '';
+        }
+
+        // Keep words from separate paragraphs, list items and lines apart once their tags are removed.
+        $text = preg_replace('/<br\b[^>]*>|<\/?(?:p|li|ul|ol)\b[^>]*>/i', '$0 ', $text) ?? $text;
+
+        return trim(Html::decode(strip_tags($text)));
     }
 }

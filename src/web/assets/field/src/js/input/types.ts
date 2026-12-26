@@ -4,6 +4,12 @@ import type { DropdownOption } from './options.js';
 export type EditColumnsPosition = 'auto' | 'fieldHeader' | 'tableHeader';
 export type RichTextEditingMode = 'modal' | 'inline';
 
+export interface RichTextLanguage {
+    /** Not set while CKEditor is unavailable. */
+    ui: string | null;
+    content: string;
+}
+
 export interface RichTextLinkOption {
     label: string;
     elementType: string;
@@ -50,6 +56,8 @@ export interface TableMakerSettings {
     richTextLinkOptions?: RichTextLinkOption[];
     /** Formatting options shown in rich-text cell editors, in toolbar order. */
     richTextToolbar?: string[];
+    /** Languages of the rich-text editor's buttons and of the text being edited. */
+    richTextLanguage?: RichTextLanguage;
     /** Site used by Craft element selectors and reference tags. */
     elementSiteId?: number | null;
     enableWidthColumn?: boolean;

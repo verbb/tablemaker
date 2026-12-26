@@ -1,4 +1,12 @@
-<div class="tablemaker-field" data-tablemaker-auto-mount data-name="{{ name }}" data-settings="{{ componentSettings }}">
+{# Craft's field label points to this ID. The table's cells can't be reached from here, so the group carries the field's name, instructions and errors. #}
+<div class="tablemaker-field" data-tablemaker-auto-mount data-name="{{ name }}" data-settings="{{ componentSettings }}" {{ attr({
+    id: id,
+    role: 'group',
+    aria: {
+        labelledby: labelId,
+        describedby: describedBy,
+    },
+}) }}>
     {# Field value round-trips through this single hidden input as a JSON {columns, rows} blob. #}
     <input class="table-maker-field" type="hidden" name="{{ name }}" value="{{ valueBlob }}">
     <div data-tablemaker-editor></div>

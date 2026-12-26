@@ -7,6 +7,7 @@ use Twig\Loader\ArrayLoader;
 use craft\helpers\Json;
 use verbb\tablemaker\fields\TableMakerField;
 use verbb\tablemaker\helpers\TableValue;
+use verbb\tablemaker\models\TableMakerData;
 
 function colspanFixture(array $colspans = []): array
 {
@@ -100,6 +101,68 @@ describe('Colspan storage', function() {
             ->and((string)$value->table)->toContain('<th scope="row" colspan="3">Pro</th></tr>');
     });
 
+    it('keeps text in columns that a span didn’t cover when PHP callers change the columns', function(Closure $change, array $spans, array $cells) {
+        $value = TableValue::normalize(colspanFixture(['row1' => ['col1' => 2]]), true);
+        $stored = $change($value);
+        $saved = TableValue::normalize($stored instanceof TableMakerData ? $stored->toStorage() : $stored);
+
+        expect($saved->colspans)->toBe($spans)
+            ->and($saved->rowsArray()['row1'])->toBe($cells);
+    })->with([
+        'a covered column removed' => [function($value) {
+            unset($value->columns['col2']);
+
+            return $value;
+        }, [], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden']],
+        'a covered column removed from a stored value' => [function($value) {
+            $stored = $value->toStorage();
+            unset($stored['columns']['col2']);
+
+            return $stored;
+        }, [], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden']],
+        'a column moved into the span' => [function($value) {
+            $columns = $value->columnsArray();
+            $value['columns'] = ['col0' => $columns['col0'], 'col1' => $columns['col1'], 'col3' => $columns['col3'], 'col2' => $columns['col2']];
+
+            return $value;
+        }, [], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden', 'col2' => false]],
+        'a column removed before the span' => [function($value) {
+            unset($value->columns['col0']);
+
+            return $value;
+        }, ['row1' => ['col1' => 2]], ['col1' => 'Contact us', 'col2' => false, 'col3' => 'Hidden']],
+        'spans set for the new columns' => [function($value) {
+            unset($value->columns['col2']);
+            $value->colspans = ['row1' => ['col0' => 2]];
+
+            return $value;
+        }, ['row1' => ['col0' => 2]], ['col0' => 'Pro', 'col1' => null, 'col3' => 'Hidden']],
+        'a span changed in another row first' => [function($value) {
+            $value->colspans['row0'] = ['col0' => 2];
+            unset($value->columns['col2']);
+
+            return $value;
+        }, ['row0' => ['col0' => 2]], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden']],
+        'a span changed in another row afterwards' => [function($value) {
+            unset($value->columns['col2']);
+            $value->colspans['row0'] = ['col0' => 2];
+
+            return $value;
+        }, ['row0' => ['col0' => 2]], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden']],
+        'spans set before the columns change' => [function($value) {
+            $value['colspans'] = ['row0' => ['col0' => 2]] + $value['colspans'];
+            unset($value->columns['col2']);
+
+            return $value;
+        }, ['row0' => ['col0' => 2]], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => 'Hidden']],
+        'the same spans set for the new columns' => [function($value) {
+            unset($value->columns['col2']);
+            $value['colspans'] = ['row1' => ['col1' => 2]];
+
+            return $value;
+        }, ['row1' => ['col1' => 2]], ['col0' => 'Pro', 'col1' => 'Contact us', 'col3' => null]],
+    ]);
+
     it('carries spans through copied values', function() {
         $value = TableValue::normalize(colspanFixture(['row0' => ['col1' => 2]]), true);
         $copy = TableValue::normalize($value->toStorage());
@@ -117,6 +180,16 @@ describe('Colspan output', function() {
             ->and(substr_count($html, '<th align='))->toBe(4)
             ->and($html)->toContain('<tr><th scope="row" colspan="2">Basic</th><td>1</td><td>Monthly</td></tr>')
             ->and($html)->toContain('<tr><th scope="row">Pro</th><td colspan="3">Contact us</td></tr>');
+    });
+
+    it('includes spans when a whole value is looped over or output as JSON', function() {
+        $plain = TableValue::normalize(colspanFixture(), true);
+        $merged = TableValue::normalize(colspanFixture(['row1' => ['col1' => 3]]), true);
+
+        expect(Json::decode(Json::encode($merged))['colspans'] ?? null)->toBe(['row1' => ['col1' => 3]])
+            ->and($merged)->toHaveCount(count(iterator_to_array($merged)))
+            ->and(array_keys(iterator_to_array($plain)))->toBe(['columns', 'rows', 'caption', 'table'])
+            ->and($plain)->toHaveCount(4);
     });
 
     it('renders tables without spans exactly as before', function() {
@@ -176,7 +249,7 @@ describe('Colspan field input', function() {
         $method = new ReflectionMethod($field, 'serializeEditorValue');
         $payload = $method->invoke($field, $value->columnsArray(), $value->rowsArray(), $value->caption, $value->colspans);
 
-        expect($payload)->toBe('{"columns":{"col0":{"heading":"A","type":"singleline","width":"","align":"left"},"col1":{"heading":"B","type":"checkbox","width":"","align":"left"},"col2":{"heading":"C","type":"singleline","width":"","align":"left"}},"rows":{"row0":{"col0":"Wide","col1":false,"col2":""},"row1":{"col0":"x","col1":false,"col2":"y"}},"colspans":{"row0":{"col0":3}},"caption":"Plans"}');
+        expect($payload)->toBe('{"columns":{"col0":{"heading":"A","type":"singleline","width":"","align":""},"col1":{"heading":"B","type":"checkbox","width":"","align":""},"col2":{"heading":"C","type":"singleline","width":"","align":""}},"rows":{"row0":{"col0":"Wide","col1":false,"col2":""},"row1":{"col0":"x","col1":false,"col2":"y"}},"colspans":{"row0":{"col0":3}},"caption":"Plans"}');
     });
 
     it('passes spans and the merge setting to the field input', function() {

@@ -6,6 +6,8 @@ use verbb\tablemaker\base\ColumnType;
 use Craft;
 use craft\helpers\Json;
 
+use Stringable;
+
 class Number extends ColumnType
 {
     // Static Methods
@@ -32,6 +34,11 @@ class Number extends ColumnType
 
     public function normalizeValue(mixed $value, bool $fromRequest = false): mixed
     {
+        // PHP and Twig can pass an option field's value, which turns into the option's own value.
+        if ($value instanceof Stringable) {
+            $value = (string)$value;
+        }
+
         if (is_array($value)) {
             return '';
         }
@@ -40,8 +47,14 @@ class Number extends ColumnType
             return null;
         }
 
+        // A column changed from Checkbox or Lightswitch holds booleans.
+        if (is_bool($value) && $this->getInputType() === 'number') {
+            return $value ? '1' : null;
+        }
+
         if (is_string($value)) {
-            $value = trim($value);
+            // Numbers copied from a web page can have non-breaking spaces around them.
+            $value = preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $value) ?? trim($value);
 
             if ($value === '') {
                 return null;

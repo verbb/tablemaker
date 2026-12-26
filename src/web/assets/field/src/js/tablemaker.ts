@@ -1,5 +1,6 @@
 import '../css/tablemaker.css';
 
+import type { PkEditableTable } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 import { allDefined } from '@verbb/plugin-kit-web/plugin-kit';
 
 import { TABLEMAKER_PK_COMPONENTS } from './tablemakerPkComponents.js';
@@ -27,11 +28,29 @@ const mountAll = (scope: ParentNode = document): void => {
     scope.querySelectorAll(INPUT_SELECTOR).forEach(mount);
 };
 
+/**
+ * Moving an input, such as in a Matrix block, disconnects its table, and the
+ * table only prepares row dragging again when reordering is switched on.
+ */
+const restoreRowDragging = (scope: HTMLElement): void => {
+    const roots = [scope, ...scope.querySelectorAll<HTMLElement>(INPUT_SELECTOR)].filter((root) => mounted.has(root));
+
+    roots.forEach((root) => {
+        const table = root.querySelector<PkEditableTable>('pk-editable-table.tm-content-table');
+
+        if (table?.allowReorder) {
+            table.allowReorder = false;
+            table.allowReorder = true;
+        }
+    });
+};
+
 const startObserver = (): void => {
     const observer = new MutationObserver((mutations) => {
         mutations.forEach((mutation) => {
             mutation.addedNodes.forEach((node) => {
                 if (node.nodeType === Node.ELEMENT_NODE) {
+                    restoreRowDragging(node as HTMLElement);
                     mountAll(node as HTMLElement);
                 }
             });

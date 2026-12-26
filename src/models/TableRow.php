@@ -16,7 +16,10 @@ class TableRow extends DualAccessMap
     // Properties
     // =========================================================================
 
-    private ?TableMakerData $_table;
+    // Linked to the table's own properties, so later changes to them reach its rows. Holding
+    // the table itself would stop PHP comparing two tables, because each leads back to the other.
+    private ?DualAccessMap $_columns = null;
+    private ?int $_siteId = null;
 
 
     // Public Methods
@@ -26,7 +29,10 @@ class TableRow extends DualAccessMap
     {
         parent::__construct($items);
 
-        $this->_table = $table;
+        if ($table) {
+            $this->_columns = &$table->columns;
+            $this->_siteId = &$table->siteId;
+        }
     }
 
     public function &offsetGet(mixed $offset): mixed
@@ -59,11 +65,11 @@ class TableRow extends DualAccessMap
 
     private function _resolveCell(string $colId, mixed $value): mixed
     {
-        if (!$this->_table || $value === null || $value === '') {
+        if (!$this->_columns || $value === null || $value === '') {
             return $value;
         }
 
-        $column = $this->_table->columns[$colId];
+        $column = $this->_columns[$colId];
 
         if ($column instanceof DualAccessMap) {
             $column = $column->all();
@@ -73,6 +79,6 @@ class TableRow extends DualAccessMap
             return $value;
         }
 
-        return TableValue::columnType($column['type'] ?? '')->getOutputValue($value, $this->_table->siteId);
+        return TableValue::columnType($column['type'] ?? '')->getOutputValue($value, $this->_siteId);
     }
 }

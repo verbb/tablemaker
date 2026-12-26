@@ -3,7 +3,7 @@ import {
     type PkEditableTableRow,
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
-import { isCustomCellType } from './columnTypeMap.js';
+import { columnTypeHasOptions, isCustomCellType } from './columnTypeMap.js';
 import {
     getColumnTypeDefinition,
     onColumnTypeRegistered,
@@ -29,7 +29,11 @@ interface SyncState {
     columns: ColumnDefinition[];
     rows: PkEditableTableRow[];
     disabled: boolean;
+    isCovered: (rowId: string, columnId: string) => boolean;
 }
+
+/** Far more passes than editors need to settle, but few enough not to hang the page. */
+const MAX_SYNC_PASSES = 10;
 
 /** Compare cell values by content, so a rebuilt row object doesn't re-render its editor. */
 const valueKey = (value: unknown): string => {
@@ -60,6 +64,8 @@ export class CustomCells {
     private readonly cells = new Map<string, CustomCell>();
     private readonly onChange: (rowId: string, columnId: string, value: unknown) => void;
     private state: SyncState | null = null;
+    private syncing = false;
+    private syncAgain = false;
     private unsubscribe: (() => void) | null = null;
 
     constructor(onChange: (rowId: string, columnId: string, value: unknown) => void) {
@@ -67,8 +73,41 @@ export class CustomCells {
         this.unsubscribe = onColumnTypeRegistered(() => this.refresh());
     }
 
-    sync(table: HTMLElement, columns: ColumnDefinition[], rows: PkEditableTableRow[], disabled: boolean): void {
-        this.state = { table, columns, rows, disabled };
+    sync(
+        table: HTMLElement,
+        columns: ColumnDefinition[],
+        rows: PkEditableTableRow[],
+        disabled: boolean,
+        isCovered: (rowId: string, columnId: string) => boolean = () => false,
+    ): void {
+        this.state = { table, columns, rows, disabled, isCovered };
+
+        // An editor that sets a value while it renders changes the table, which
+        // syncs again. Finish this pass first, so its cell isn't built twice.
+        if (this.syncing) {
+            this.syncAgain = true;
+            return;
+        }
+
+        this.syncing = true;
+        let passes = 0;
+
+        try {
+            do {
+                this.syncAgain = false;
+                this.syncCells(this.state);
+                passes += 1;
+            } while (this.syncAgain && passes < MAX_SYNC_PASSES);
+
+            if (this.syncAgain) {
+                console.error('Table Maker stopped updating custom cells because an editor changes its value each time it renders.');
+            }
+        } finally {
+            this.syncing = false;
+        }
+    }
+
+    private syncCells({ table, columns, rows, disabled, isCovered }: SyncState): void {
         const wanted = new Set<string>();
 
         for (const column of columns) {
@@ -81,6 +120,11 @@ export class CustomCells {
 
             for (const row of rows) {
                 const rowId = String(row._id ?? '');
+
+                if (isCovered(rowId, column._id)) {
+                    continue;
+                }
+
                 const slot = getCustomCellSlotName(rowId, column._id);
                 const value = row[column._id];
                 const existing = this.cells.get(slot);
@@ -150,7 +194,7 @@ export class CustomCells {
             return;
         }
 
-        this.sync(state.table, state.columns, state.rows, state.disabled);
+        this.sync(state.table, state.columns, state.rows, state.disabled, state.isCovered);
     }
 
     private context(
@@ -167,7 +211,7 @@ export class CustomCells {
                 id: column._id,
                 heading: column.heading,
                 type: column.type,
-                options: column.options,
+                options: columnTypeHasOptions(column.type) ? column.options : [],
             },
             disabled,
             setValue: (next: unknown): void => {

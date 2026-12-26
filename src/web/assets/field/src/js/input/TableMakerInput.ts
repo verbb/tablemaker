@@ -14,13 +14,19 @@ import {
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
 import type { Colspans, ColumnDefinition } from './types.js';
-import { registerServerColumnTypes } from './columnTypeMap.js';
+import { columnTypeSettings, registerServerColumnTypes } from './columnTypeMap.js';
 import { CustomCells } from './CustomCells.js';
+import { containRowMenuEscape } from './dialogLayer.js';
+import { growRowsToContent } from './tableStyles.js';
+import { pasteIntoFocusedCell } from './tablePaste.js';
 import {
     clearCoveredCells,
     contentNewRowDefaults,
     contentSchemaColumns,
+    craftFirstDayOfWeek,
+    ignoreRestoredState,
     isCoveredCell,
+    isNumberInputValue,
     normalizeColspans,
     parseJson,
     reconstructContentRows,
@@ -34,6 +40,13 @@ import type { TableMakerSettings } from './types.js';
 const MERGE_CELLS_ACTION = 'tablemaker-merge-cells';
 const UNMERGE_CELLS_ACTION = 'tablemaker-unmerge-cells';
 
+/** CKEditor's panels, and Craft's pickers and menus with the filters and lists they open. */
+const EDITOR_LAYERS = [
+    '.ck-balloon-panel', '.ck-dialog', '.ck-dialog-overlay',
+    '.modal', '.modal-shade', '.menu', '.slideout-container', '.slideout-shade', '.hud', '.hud-shade',
+    '.selectize-dropdown', '.ui-datepicker', '.ui-timepicker-wrapper',
+].join(', ');
+
 export class TableMakerInput {
     private readonly root: HTMLElement;
     private readonly settings: TableMakerSettings;
@@ -45,13 +58,18 @@ export class TableMakerInput {
     private mergeCellsOpen = false;
     private richTextEditorOpen = false;
     private inlineRichTextEditor: import('./RichTextCellDialog.js').CraftCkeditorInstance | null = null;
+    private readInlineRichTextValue: (() => unknown) | null = null;
     private inlineRichTextHost: HTMLElement | null = null;
     private inlineRichTextCell: { rowId: string; columnId: string } | null = null;
     private inlineRichTextForm: HTMLFormElement | null = null;
+    /** The editor waiting for a press outside it to end, before it closes. */
+    private inlineRichTextPress: import('./RichTextCellDialog.js').CraftCkeditorInstance | null = null;
     private inlineRichTextOpening = false;
     private inlineRichTextClosing: Promise<void> | null = null;
     private inlineRichTextSyncTimer: number | null = null;
     private richTextPreviewObserver: ResizeObserver | null = null;
+    /** What each rich text button was built from. */
+    private readonly richTextButtonSources = new WeakMap<Element, string>();
 
     private columns: ColumnDefinition[] = [];
     private contentRows: PkEditableTableRow[] = [];
@@ -59,6 +77,7 @@ export class TableMakerInput {
     private colspans: Colspans = {};
     private caption = '';
     private rowsTable: PkEditableTable | null = null;
+    private readonly textNumberCells = new Set<string>();
     private captionInput: (HTMLElement & { value: string }) | null = null;
     private readonly customCells = new CustomCells((rowId, columnId, value) => {
         const rowIndex = this.contentRows.findIndex((row) => String(row._id) === rowId);
@@ -69,13 +88,35 @@ export class TableMakerInput {
     });
 
     private readonly handleInlineRichTextPointerDown = (event: PointerEvent): void => {
-        if (!this.isInlineRichTextEventInside(event)) {
-            void this.closeInlineRichTextEditor(true);
+        const editor = this.inlineRichTextEditor;
+
+        if (!editor || this.isInlineRichTextEventInside(event)) {
+            return;
         }
+
+        // Closing the editor changes the row's height and rebuilds the previews. Wait until the press is over,
+        // so the pressed control stays under the pointer and gets its click.
+        this.commitInlineRichTextValue();
+        this.inlineRichTextPress = editor;
+
+        const listeners = new AbortController();
+        const release = (): void => {
+            listeners.abort();
+
+            // The click follows `pointerup`, a little later on touch screens, and may already have closed the editor.
+            window.setTimeout(() => {
+                if (this.inlineRichTextEditor === editor) {
+                    void this.closeInlineRichTextEditor(true);
+                }
+            }, 100);
+        };
+
+        window.addEventListener('pointerup', release, { capture: true, signal: listeners.signal });
+        window.addEventListener('pointercancel', release, { capture: true, signal: listeners.signal });
     };
 
     private readonly handleInlineRichTextFocusIn = (event: FocusEvent): void => {
-        if (!this.isInlineRichTextEventInside(event)) {
+        if (this.inlineRichTextPress !== this.inlineRichTextEditor && !this.isInlineRichTextEventInside(event)) {
             void this.closeInlineRichTextEditor(true);
         }
     };
@@ -85,31 +126,59 @@ export class TableMakerInput {
     };
 
     private readonly handleInlineRichTextKeyDown = (event: KeyboardEvent): void => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        // Craft's save shortcut goes by key code, because the S key types another letter in layouts
+        // such as Russian and Greek, and with Option on a Mac. Escape can close a slideout or Preview.
+        if (((event.metaKey || event.ctrlKey) && event.keyCode === 83) || event.key === 'Escape') {
             this.commitInlineRichTextValue();
         }
     };
 
-    private readonly handleInlineRichTextChange = (): void => {
+    private readonly handleInlineRichTextBeforeUnload = (event: BeforeUnloadEvent): void => {
+        if (this.inlineRichTextSyncTimer === null) {
+            return;
+        }
+
+        const value = this.hiddenInput?.value;
+        this.commitInlineRichTextValue();
+
+        // Craft may already have compared the form, so ask for its warning here if that changed anything.
+        // Craft takes a form off its list once it's being saved.
+        if (this.hiddenInput?.value !== value && Craft.cp?.$confirmUnloadForms?.is(this.inlineRichTextForm)) {
+            event.preventDefault();
+        }
+    };
+
+    private clearInlineRichTextSyncTimer(): void {
         if (this.inlineRichTextSyncTimer !== null) {
             window.clearTimeout(this.inlineRichTextSyncTimer);
+            this.inlineRichTextSyncTimer = null;
         }
+    }
+
+    private readonly handleInlineRichTextChange = (): void => {
+        this.clearInlineRichTextSyncTimer();
 
         // Keep the submitted value reasonably current without serializing the
         // entire table for every CKEditor model change.
-        this.inlineRichTextSyncTimer = window.setTimeout(() => {
-            this.inlineRichTextSyncTimer = null;
-            this.commitInlineRichTextValue();
-        }, 300);
+        this.inlineRichTextSyncTimer = window.setTimeout(() => this.commitInlineRichTextValue(), 300);
     };
 
     private isInlineRichTextEventInside(event: Event): boolean {
         const path = event.composedPath();
         const insideEditor = this.inlineRichTextHost && path.includes(this.inlineRichTextHost);
-        const insideBalloon = path.some((target) => target instanceof Element
-            && Boolean(target.closest('.ck-balloon-panel')));
+        // These are added elsewhere in the page.
+        // Pressing another field's button closes this editor before its own picker or menu opens.
+        const insideLayer = path.some((target) => {
+            const layer = target instanceof Element
+                ? target.closest(EDITOR_LAYERS)
+                : null;
 
-        return Boolean(insideEditor || insideBalloon);
+            // A slideout holding this field, and the shade behind it, are the page around the editor.
+            return layer !== null && !layer.contains(this.root)
+                && layer !== this.root.closest('.slideout-container')?.previousElementSibling;
+        });
+
+        return Boolean(insideEditor || insideLayer);
     }
 
     constructor(root: HTMLElement) {
@@ -123,6 +192,7 @@ export class TableMakerInput {
     }
 
     init(): void {
+        containRowMenuEscape(this.root);
         void this.initialize();
     }
 
@@ -184,11 +254,13 @@ export class TableMakerInput {
         // Nameless on purpose — value lives in the hidden JSON blob, not a parallel POST key.
         const input = document.createElement('pk-input') as HTMLElement & { value: string };
         input.setAttribute('width', 'full');
+        input.setAttribute('aria-label', labelText);
         input.toggleAttribute('disabled', this.hiddenInput?.disabled ?? false);
         if (placeholder) {
             input.setAttribute('placeholder', placeholder);
         }
         input.value = this.caption;
+        ignoreRestoredState(input);
         input.addEventListener('input', () => {
             this.caption = input.value;
             this.syncValueBlob();
@@ -281,29 +353,83 @@ export class TableMakerInput {
         return edit;
     }
 
+    /** Pasted text such as `1,234.50` is refused on save, so show it rather than a blank number input. */
+    private showsNumberAsText(rowId: string, columnId: string, value: unknown): boolean {
+        const type = this.columns.find((column) => column._id === columnId)?.type;
+
+        if (columnTypeSettings(type)?.input !== 'number') {
+            return false;
+        }
+
+        const key = `${rowId}:${columnId}`;
+
+        if (!isNumberInputValue(value)) {
+            this.textNumberCells.add(key);
+        }
+
+        // Keep the same input while the text is corrected, so it doesn't lose focus.
+        return this.textNumberCells.has(key);
+    }
+
+    /** A pasted value can swap the focused number input for a text input, which would drop focus. */
+    private keepCellFocus(table: PkEditableTable): void {
+        const focused = table.shadowRoot?.activeElement;
+        const cell = focused?.closest('td');
+
+        void table.updateComplete.then(async () => {
+            const input = cell?.querySelector<HTMLElement & { updateComplete?: Promise<unknown> }>('pk-input');
+
+            // Leave focus alone if the input is still there, or something else has taken focus.
+            if (input && !focused?.isConnected && document.activeElement === document.body) {
+                await input.updateComplete;
+                input.focus({ preventScroll: true });
+            }
+        });
+    }
+
     private buildContentTable(): PkEditableTable {
         const table = document.createElement('pk-editable-table') as PkEditableTable;
         table.className = 'tm-content-table';
+        void growRowsToContent(table);
+        ignoreRestoredState(table);
         table.disabled = this.hiddenInput?.disabled ?? false;
         table.columns = contentSchemaColumns(this.columns, Boolean(this.settings.ckeditorAvailable));
         table.rows = this.contentRows;
         table.allowReorder = true;
         // Kit defaults allowInsert=true; keep explicit for content editing (#20).
         table.allowInsert = true;
+        pasteIntoFocusedCell(table);
         table.addRowLabel = this.settings.addRowLabel || Craft.t('tablemaker', 'Add a row');
         table.newRowDefaults = contentNewRowDefaults(this.columns);
-        // Covered cells render as an inert slotted placeholder (see mountCoveredCells).
-        table.modifyColumn = (row, columnName) => isCoveredCell(this.colspans, this.columnIds(), String(row._id ?? ''), columnName)
-            ? { type: 'custom' }
-            : null;
+        table.modifyColumn = (row, columnName) => {
+            const rowId = String(row._id ?? '');
+
+            // Covered cells render as an inert slotted placeholder (see mountCoveredCells).
+            if (isCoveredCell(this.colspans, this.columnIds(), rowId, columnName)) {
+                return { type: 'custom' };
+            }
+
+            // A number input shows text it can't read as blank.
+            return this.showsNumberAsText(rowId, columnName, row[columnName]) ? { type: 'text' } : null;
+        };
         table.getRowMenuItems = (row) => this.rowMenuItems(String(row._id ?? ''));
         table.addEventListener('pk-row-menu-select', ((event: CustomEvent<{ row: PkEditableTableRow; action: string }>) => {
             void this.handleRowMenuAction(String(event.detail?.row?._id ?? ''), event.detail?.action);
         }) as EventListener);
+        // The table has no option for this, so set it as a date cell's calendar opens.
+        // Custom cells are outside the shadow root and choose their own.
+        table.addEventListener('pk-show', (event) => {
+            const picker = event.composedPath()[0] as HTMLElement & { firstDayOfWeek?: string };
+
+            if (picker.localName === 'pk-date-picker' && table.shadowRoot?.contains(picker)) {
+                picker.firstDayOfWeek = craftFirstDayOfWeek();
+            }
+        });
         this.applyRowBounds(table);
         table.addEventListener('pk-change', ((event: CustomEvent<{ rows: PkEditableTableRow[] }>) => {
             // Content edits only — schema is applied in batches from the modal Done path.
             this.contentRows = reconstructContentRows(this.columns, event.detail?.rows ?? []);
+            this.keepCellFocus(table);
             // Deleted rows take their spans with them.
             this.colspans = normalizeColspans(this.colspans, this.columnIds(), this.rowIds());
             table.rows = this.contentRows;
@@ -390,7 +516,16 @@ export class TableMakerInput {
 
     /** Project editors for JavaScript-registered and unregistered column types. */
     private mountCustomCells(table: PkEditableTable): void {
-        this.customCells.sync(table, this.columns, this.contentRows, this.hiddenInput?.disabled ?? false);
+        const columnIds = this.columnIds();
+
+        this.customCells.sync(
+            table,
+            this.columns,
+            this.contentRows,
+            this.hiddenInput?.disabled ?? false,
+            // A covered cell's slot holds the merged placeholder instead.
+            (rowId, columnId) => isCoveredCell(this.colspans, columnIds, rowId, columnId),
+        );
     }
 
     private columnIds(): string[] {
@@ -464,6 +599,7 @@ export class TableMakerInput {
             // Spans are read through modifyColumn, so a new rows array re-renders every cell.
             this.rowsTable.rows = this.contentRows;
             this.mountRichTextCells(this.rowsTable);
+            this.mountCustomCells(this.rowsTable);
         }
 
         this.syncValueBlob();
@@ -505,14 +641,12 @@ export class TableMakerInput {
             return;
         }
 
-        this.richTextPreviewObserver?.disconnect();
-        table.querySelectorAll('[data-tablemaker-richtext-cell]').forEach((element) => element.remove());
-
-        if (!this.settings.ckeditorAvailable) {
-            return;
-        }
-
-        const richColumns = this.columns.filter((column) => column.type === 'richtext');
+        const outdated = new Set(table.querySelectorAll<HTMLElement>('[data-tablemaker-richtext-cell]'));
+        const existing = new Map(Array.from(outdated, (element) => [element.slot, element]));
+        const disabled = this.hiddenInput?.disabled ?? false;
+        const richColumns = this.settings.ckeditorAvailable
+            ? this.columns.filter((column) => column.type === 'richtext')
+            : [];
         const columnIds = this.columnIds();
 
         for (const row of this.contentRows) {
@@ -525,14 +659,27 @@ export class TableMakerInput {
                 }
 
                 const value = String(row[column._id] ?? '');
+                const slot = getCustomCellSlotName(rowId, column._id);
+                const buttonSource = JSON.stringify([column.heading, value, disabled]);
+                const current = existing.get(slot);
+
+                // Keep a button that hasn't changed, as it may have the focus.
+                if (current && this.richTextButtonSources.get(current) === buttonSource) {
+                    outdated.delete(current);
+                    continue;
+                }
+
                 const preview = this.richTextPreview(value);
                 const emptyLabel = Craft.t('tablemaker', 'Add rich text');
                 const button = document.createElement('button');
                 button.dataset.tablemakerRichtextCell = '';
                 button.className = 'tm-richtext-cell';
-                button.slot = getCustomCellSlotName(rowId, column._id);
+                button.slot = slot;
                 button.type = 'button';
-                button.toggleAttribute('disabled', this.hiddenInput?.disabled ?? false);
+                // Safari only focuses a clicked button that has a tabindex. Without one, the table
+                // focuses its first cell instead, which can scroll the page before the click lands.
+                button.tabIndex = 0;
+                button.toggleAttribute('disabled', disabled);
                 button.setAttribute('aria-label', column.heading.trim()
                     ? Craft.t('tablemaker', 'Edit rich text for “{heading}”', { heading: column.heading.trim() })
                     : Craft.t('tablemaker', 'Edit rich text'));
@@ -552,9 +699,21 @@ export class TableMakerInput {
                 button.addEventListener('click', () => {
                     void this.editRichTextCell(rowId, column._id);
                 });
+                this.richTextButtonSources.set(button, buttonSource);
                 table.appendChild(button);
             }
         }
+
+        outdated.forEach((element) => {
+            this.unobserveRichTextPreview(element);
+            element.remove();
+        });
+    }
+
+    private unobserveRichTextPreview(cell: HTMLElement): void {
+        cell.querySelectorAll('.tm-richtext-preview').forEach((preview) => {
+            this.richTextPreviewObserver?.unobserve(preview);
+        });
     }
 
     /** Only fade previews whose content is actually clipped by the height limit. */
@@ -662,6 +821,8 @@ export class TableMakerInput {
 
             if (value !== null) {
                 this.rowsTable.setCellValue(rowIndex, columnId, value);
+                // The change rebuilt the cell's button, which had focus.
+                this.rowsTable.querySelector<HTMLElement>(`[slot="${CSS.escape(getCustomCellSlotName(rowId, columnId))}"]`)?.focus({ preventScroll: true });
             }
         } finally {
             this.richTextEditorOpen = false;
@@ -674,6 +835,7 @@ export class TableMakerInput {
         }
 
         this.inlineRichTextOpening = true;
+        const opening = new AbortController();
 
         try {
             await this.closeInlineRichTextEditor(true);
@@ -705,14 +867,28 @@ export class TableMakerInput {
             source.dataset.tablemakerRichtextCell = '';
             source.className = 'tm-richtext-inline-source';
             source.slot = slot;
-            source.innerHTML = String(this.contentRows[rowIndex]?.[columnId] ?? '');
+            const saved = this.contentRows[rowIndex]?.[columnId];
+            source.innerHTML = String(saved ?? '');
+            this.unobserveRichTextPreview(trigger);
             trigger.replaceWith(source);
 
             this.inlineRichTextHost = source;
             this.inlineRichTextCell = { rowId, columnId };
+            this.watchLoadingRichTextCell(source, trigger, opening);
 
-            const { loadCraftCkeditor, richTextEditorConfig } = await import('./RichTextCellDialog.js');
+            const {
+                limitRichTextFormats,
+                loadCraftCkeditor,
+                richTextEditorConfig,
+                trackRichTextValue,
+            } = await import('./RichTextCellDialog.js');
             const { createInline, plugins } = await loadCraftCkeditor(this.settings.richTextToolbar);
+
+            // Destroying an editor empties its cell, which could move a control that's still being pressed.
+            if (opening.signal.aborted) {
+                return;
+            }
+
             const editor = await createInline(source, {
                 ...richTextEditorConfig(this.settings),
                 accessibleFieldName: column.heading.trim()
@@ -727,42 +903,122 @@ export class TableMakerInput {
             }
 
             this.inlineRichTextEditor = editor;
+            this.readInlineRichTextValue = trackRichTextValue(editor, saved);
             this.inlineRichTextForm = this.root.closest('form');
+            limitRichTextFormats(editor, this.settings.richTextToolbar);
             editor.model.document.on('change:data', this.handleInlineRichTextChange);
             document.addEventListener('pointerdown', this.handleInlineRichTextPointerDown, true);
             document.addEventListener('focusin', this.handleInlineRichTextFocusIn, true);
             window.addEventListener('keydown', this.handleInlineRichTextKeyDown, true);
+            window.addEventListener('beforeunload', this.handleInlineRichTextBeforeUnload);
             this.inlineRichTextForm?.addEventListener('submit', this.handleInlineRichTextSubmit, true);
             editor.editing.view.focus();
         } catch (exception) {
             console.error(exception);
-            this.inlineRichTextHost?.remove();
-            this.inlineRichTextHost = null;
-            this.inlineRichTextCell = null;
-        } finally {
-            this.inlineRichTextOpening = false;
 
-            if (!this.inlineRichTextEditor && this.rowsTable) {
-                this.mountRichTextCells(this.rowsTable);
+            if (!opening.signal.aborted) {
+                this.inlineRichTextHost?.remove();
+                this.inlineRichTextHost = null;
+                this.inlineRichTextCell = null;
+            }
+        } finally {
+            // Someone who moved on may have opened another cell since.
+            if (!opening.signal.aborted) {
+                opening.abort();
+                this.inlineRichTextOpening = false;
+
+                if (!this.inlineRichTextEditor && this.rowsTable) {
+                    this.mountRichTextCells(this.rowsTable);
+                }
             }
         }
     }
 
+    /**
+     * The first editor on a page can take seconds to load. If someone moves on before it's ready, give up
+     * on it, so it doesn't take the focus and put what they're typing in the cell.
+     */
+    private watchLoadingRichTextCell(source: HTMLElement, trigger: HTMLElement, opening: AbortController): void {
+        const restorePreview = (): void => {
+            const preview = trigger.firstElementChild;
+
+            if (source.isConnected && preview instanceof HTMLElement) {
+                source.replaceWith(trigger);
+                this.observeRichTextPreview(preview);
+            }
+        };
+        const leave = (event: Event): void => {
+            if (this.isInlineRichTextEventInside(event)) {
+                return;
+            }
+
+            opening.abort();
+            this.inlineRichTextHost = null;
+            this.inlineRichTextCell = null;
+            this.inlineRichTextOpening = false;
+
+            if (event.type !== 'pointerdown') {
+                restorePreview();
+
+                // Tab then carries on from this cell, as it would have before the cell was opened.
+                if (event.type === 'keydown') {
+                    trigger.focus({ preventScroll: true });
+                }
+
+                return;
+            }
+
+            // The preview can be shorter. Wait until the press is over, so the pressed control stays under
+            // the pointer and gets its click.
+            const press = new AbortController();
+            const release = (): void => {
+                press.abort();
+                window.setTimeout(restorePreview, 100);
+            };
+            window.addEventListener('pointerup', release, { capture: true, signal: press.signal });
+            window.addEventListener('pointercancel', release, { capture: true, signal: press.signal });
+        };
+
+        const isInTable = (event: Event): boolean => Boolean(this.rowsTable && event.composedPath().includes(this.rowsTable));
+        const options = { capture: true, signal: opening.signal };
+        document.addEventListener('pointerdown', leave, options);
+        document.addEventListener('click', (event) => {
+            // A screen reader can press another cell or button without a pointer.
+            if (event.detail === 0 && isInTable(event)) {
+                leave(event);
+            }
+        }, options);
+        document.addEventListener('focusin', (event) => {
+            // The table can move the focus itself while someone waits.
+            if (!isInTable(event)) {
+                leave(event);
+            }
+        }, options);
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Tab') {
+                leave(event);
+            }
+        }, options);
+    }
+
     /** Flush the live editor into the hidden field before Craft serializes the form. */
     private commitInlineRichTextValue(): void {
-        const editor = this.inlineRichTextEditor;
+        const readValue = this.readInlineRichTextValue;
+        this.clearInlineRichTextSyncTimer();
+
         const cell = this.inlineRichTextCell;
 
-        if (!editor || !cell) {
+        if (!this.inlineRichTextEditor || !readValue || !cell) {
             return;
         }
 
         const rowIndex = this.contentRows.findIndex((row) => String(row._id) === cell.rowId);
-        const value = editor.getData();
+        const value = readValue();
 
         if (rowIndex !== -1 && this.contentRows[rowIndex][cell.columnId] !== value) {
-            this.contentRows[rowIndex][cell.columnId] = value;
-            this.syncValueBlob();
+            // The table keeps its own copy of the rows, so write through it. Otherwise its
+            // next change would restore the cell's previous content.
+            this.rowsTable?.setCellValue(rowIndex, cell.columnId, value);
         }
     }
 
@@ -782,17 +1038,16 @@ export class TableMakerInput {
             this.commitInlineRichTextValue();
         }
 
-        if (this.inlineRichTextSyncTimer !== null) {
-            window.clearTimeout(this.inlineRichTextSyncTimer);
-            this.inlineRichTextSyncTimer = null;
-        }
+        this.clearInlineRichTextSyncTimer();
 
         editor.model.document.off('change:data', this.handleInlineRichTextChange);
         document.removeEventListener('pointerdown', this.handleInlineRichTextPointerDown, true);
         document.removeEventListener('focusin', this.handleInlineRichTextFocusIn, true);
         window.removeEventListener('keydown', this.handleInlineRichTextKeyDown, true);
+        window.removeEventListener('beforeunload', this.handleInlineRichTextBeforeUnload);
         this.inlineRichTextForm?.removeEventListener('submit', this.handleInlineRichTextSubmit, true);
         this.inlineRichTextEditor = null;
+        this.readInlineRichTextValue = null;
         this.inlineRichTextHost = null;
         this.inlineRichTextCell = null;
         this.inlineRichTextForm = null;

@@ -35,6 +35,9 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
     public ?int $siteId = null;
     /** Body cells spanning columns, as `rowId => [colId => span]` (#63). */
     public array $colspans = [];
+    /** The columns that the spans were set for, and the spans themselves. */
+    private ?array $_spanColumnIds = null;
+    private array $_spans = [];
 
 
     // Public Methods
@@ -46,6 +49,25 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         $this->rows = $this->_wrapRows($rows);
         $this->caption = $caption;
         $this->colspans = $colspans;
+        $this->colspansArray();
+    }
+
+    public function __wakeup(): void
+    {
+        // Tables cached by earlier versions hold rows linked to the table itself.
+        $this->rows = $this->_wrapRows($this->rows);
+        $this->colspansArray();
+    }
+
+    public function __clone(): void
+    {
+        // Rows are linked to these properties, so the copy needs its own.
+        $columns = $this->columns;
+        $siteId = $this->siteId;
+        unset($this->columns, $this->siteId);
+
+        $this->columns = $columns;
+        $this->siteId = $siteId;
     }
 
     /**
@@ -64,7 +86,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             $attrs,
             $this->caption,
             $this->siteId,
-            $this->colspans,
+            $this->colspansArray(),
         ));
     }
 
@@ -83,12 +105,13 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
         $rowKey = $this->_resolveKey($this->rows, $rowId);
         $columnKey = $this->_resolveKey($this->columns, $columnId);
 
-        if ($rowKey === null || $columnKey === null || !isset($this->colspans[$rowKey])) {
+        $rowSpans = $this->colspansArray()[$rowKey] ?? null;
+
+        if ($rowKey === null || $columnKey === null || $rowSpans === null) {
             return 1;
         }
 
-        // Resolve against the current columns, which callers can change after normalizing.
-        return TableValue::rowColspans($this->columns->keys(), $this->colspans[$rowKey])[$columnKey] ?? 1;
+        return TableValue::rowColspans($this->columns->keys(), $rowSpans)[$columnKey] ?? 1;
     }
 
     public function __isset(string $name): bool
@@ -102,7 +125,7 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             'columns' => $this->columns,
             'rows' => $this->rows,
             'caption' => $this->caption,
-            'colspans' => $this->colspans,
+            'colspans' => $this->colspansArray(),
             'table' => $this->getTable(),
             default => null,
         };
@@ -120,6 +143,10 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
 
     public function offsetSet(mixed $offset, mixed $value): void
     {
+        if (in_array($offset, ['columns', 'rows'], true) && !$value instanceof DualAccessMap) {
+            $value = TableValue::unwrapItems($value);
+        }
+
         if ($offset === 'columns' && (is_array($value) || $value instanceof DualAccessMap)) {
             $this->columns = $this->_wrapColumns($value);
         } elseif ($offset === 'rows' && (is_array($value) || $value instanceof DualAccessMap)) {
@@ -128,6 +155,11 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
             $this->caption = trim((string)$value);
         } elseif ($offset === 'colspans' && is_array($value)) {
             $this->colspans = $value;
+
+            // If the columns have changed, these are for the new ones, even if they're the same as before.
+            if ($this->_spanColumnIds !== $this->columns->keys()) {
+                $this->_spanColumnIds = null;
+            }
         }
     }
 
@@ -146,23 +178,71 @@ class TableMakerData implements ArrayAccess, IteratorAggregate, Countable
 
     public function getIterator(): Traversable
     {
-        return new ArrayIterator([
+        $parts = [
             'columns' => $this->columns,
             'rows' => $this->rows,
             'caption' => $this->caption,
             'table' => $this->getTable(),
-        ]);
+        ];
+
+        // Optional like in storage, so tables without spans output the same parts as before.
+        $colspans = $this->colspansArray();
+
+        if ($colspans !== []) {
+            $parts['colspans'] = $colspans;
+        }
+
+        return new ArrayIterator($parts);
     }
 
     public function count(): int
     {
-        return 4;
+        return $this->colspansArray() === [] ? 4 : 5;
     }
 
     /** Persistable payload — never includes derived `table` HTML. */
     public function toStorage(): array
     {
-        return TableValue::toStorage($this->columns->all(), $this->_rowsAsStorage(), $this->caption, $this->colspans);
+        return TableValue::toStorage($this->columns->all(), $this->_rowsAsStorage(), $this->caption, $this->colspansArray());
+    }
+
+    /** The spans for the current columns, which callers can change after normalizing. */
+    public function colspansArray(): array
+    {
+        if ($this->colspans === []) {
+            $this->_spanColumnIds = null;
+            $this->_spans = [];
+
+            return [];
+        }
+
+        $columnIds = $this->columns->keys();
+
+        if ($this->_spanColumnIds !== null && $this->_spanColumnIds !== $columnIds) {
+            $remapped = TableValue::remapColspans($this->colspans, $this->_spanColumnIds, $columnIds);
+
+            foreach ($this->colspans as $rowId => $rowSpans) {
+                // Rows whose spans the caller has changed as well are already for the new columns.
+                if ($rowSpans !== ($this->_spans[$rowId] ?? null)) {
+                    continue;
+                }
+
+                if (isset($remapped[$rowId])) {
+                    $this->colspans[$rowId] = $remapped[$rowId];
+                } else {
+                    unset($this->colspans[$rowId]);
+                }
+            }
+
+            if ($this->colspans === []) {
+                return $this->colspansArray();
+            }
+        }
+
+        $this->_spanColumnIds = $columnIds;
+        $this->_spans = $this->colspans;
+
+        return $this->colspans;
     }
 
     public function columnsArray(): array

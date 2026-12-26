@@ -75,6 +75,11 @@ export const columnTypeHasOptions = (type: string | undefined): boolean => {
     return Boolean(columnTypeSettings(type)?.hasOptions);
 };
 
+/** Types whose saved options are submitted: those with options, and unregistered types that had some. */
+export const columnTypeKeepsOptions = (type: string | undefined, options: unknown[]): boolean => {
+    return columnTypeHasOptions(type) || (!columnTypeSettings(type) && options.length > 0);
+};
+
 export const craftTypeToPk = (type: string | undefined): PkEditableTableColumnType => {
     return isCustomCellType(type) ? 'custom' : (columnTypeSettings(type)?.input || 'text') as PkEditableTableColumnType;
 };

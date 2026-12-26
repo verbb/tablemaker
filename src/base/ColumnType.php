@@ -77,6 +77,13 @@ abstract class ColumnType extends Component implements ColumnTypeInterface
             return $this->getInputType() === 'custom' ? $value : '';
         }
 
+        // A column changed from Checkbox or Lightswitch holds booleans. Other cells use `1`
+        // or nothing for them, as rendered tables do, and not the word "true" or "false".
+        // Dropdowns keep them, as they match options with the values `true` and `false`.
+        if (is_bool($value) && !in_array($this->getInputType(), ['checkbox', 'lightswitch', 'select', 'custom'], true)) {
+            return $value ? '1' : '';
+        }
+
         return $value;
     }
 

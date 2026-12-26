@@ -12,7 +12,7 @@ import {
 import type { ColumnDefinition } from './types.js';
 
 const column = (id: string, type = 'singleline', heading = id): ColumnDefinition => ({
-    _id: id, heading, type, width: '', align: 'left', options: [],
+    _id: id, heading, type, width: '', align: '', options: [],
 });
 
 describe('column spans', () => {
@@ -78,7 +78,7 @@ describe('column spans', () => {
 
         // Matches "serializes spans in the same shape as the browser serializer" in tests/Unit/ColspanTest.php.
         expect(serializeValueBlob(columns, rows, { name: 'merged', columns: {}, rows: {} }, 'Plans', { row0: { col0: 3 } }))
-            .toBe('{"columns":{"col0":{"heading":"A","type":"singleline","width":"","align":"left"},"col1":{"heading":"B","type":"checkbox","width":"","align":"left"},"col2":{"heading":"C","type":"singleline","width":"","align":"left"}},"rows":{"row0":{"col0":"Wide","col1":false,"col2":""},"row1":{"col0":"x","col1":false,"col2":"y"}},"colspans":{"row0":{"col0":3}},"caption":"Plans"}');
+            .toBe('{"columns":{"col0":{"heading":"A","type":"singleline","width":"","align":""},"col1":{"heading":"B","type":"checkbox","width":"","align":""},"col2":{"heading":"C","type":"singleline","width":"","align":""}},"rows":{"row0":{"col0":"Wide","col1":false,"col2":""},"row1":{"col0":"x","col1":false,"col2":"y"}},"colspans":{"row0":{"col0":3}},"caption":"Plans"}');
 
         // Without spans the blob is unchanged.
         expect(serializeValueBlob(columns, rows, { name: 'merged', columns: {}, rows: {} }))

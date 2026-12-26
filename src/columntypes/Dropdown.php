@@ -6,6 +6,8 @@ use verbb\tablemaker\base\ColumnType;
 use Craft;
 use craft\helpers\StringHelper;
 
+use Stringable;
+
 class Dropdown extends ColumnType
 {
     // Static Methods
@@ -50,7 +52,12 @@ class Dropdown extends ColumnType
 
     public function normalizeValue(mixed $value, bool $fromRequest = false): mixed
     {
-        if (is_array($value)) {
+        // PHP and Twig can pass an option field's value, which turns into the option's own value.
+        if ($value instanceof Stringable) {
+            return (string)$value;
+        }
+
+        if (is_array($value) || is_object($value)) {
             return '';
         }
 

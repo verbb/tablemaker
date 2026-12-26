@@ -162,6 +162,71 @@ it('passes registered types and their structured values to the field input', fun
         ->and(RatingColumnType::$inputAssetRegistrations)->toBe(1);
 });
 
+it('starts new rows with the editor value of a type’s default', function() {
+    $cents = new class extends ColumnType {
+        public static function handle(): string
+        {
+            return 'test-cents-default';
+        }
+
+        public static function displayName(): string
+        {
+            return 'Cents default';
+        }
+
+        public function getDefaultValue(array $column = []): mixed
+        {
+            return 500;
+        }
+
+        public function getEditorValue(mixed $value): mixed
+        {
+            return is_int($value) ? number_format($value / 100, 2, '.', '') : parent::getEditorValue($value);
+        }
+    };
+    $dates = new class extends ColumnType {
+        public static function handle(): string
+        {
+            return 'test-date-object';
+        }
+
+        public static function displayName(): string
+        {
+            return 'Date object';
+        }
+
+        public function getEditorValue(mixed $value): mixed
+        {
+            // Fails for the blank default, which this type never stores.
+            return $value?->format('Y-m-d') ?? '';
+        }
+    };
+    $register = function(RegisterComponentTypesEvent $event) use ($cents, $dates): void {
+        array_push($event->types, $cents::class, $dates::class);
+    };
+    Event::on(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+    TableMaker::$plugin->getColumnTypes()->reset();
+    CpRequestContext::activate('entries');
+    $this->tableField->minRows = 1;
+    $value = $this->tableField->normalizeValue(['columns' => ['col0' => ['heading' => 'Price', 'type' => 'test-cents-default']], 'rows' => []], null);
+
+    try {
+        preg_match('/data-settings="([^"]*)"/', $this->tableField->getInputHtml($value, null), $matches);
+    } finally {
+        Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+        TableMaker::$plugin->getColumnTypes()->reset();
+    }
+
+    $settings = Json::decode(html_entity_decode($matches[1] ?? '', ENT_QUOTES));
+
+    // Min Rows adds the first row, and Add a row uses the type's default.
+    expect($settings['rows']['row0']['col0'] ?? null)->toBe('5.00')
+        ->and($settings['columnTypes']['test-cents-default']['defaultValue'] ?? null)->toBe('5.00')
+        ->and($settings['columnTypes']['test-date-object']['defaultValue'] ?? null)->toBe('')
+        ->and($settings['columnTypes']['number']['defaultValue'] ?? null)->toBe('')
+        ->and($settings['columnTypes']['checkbox']['defaultValue'] ?? null)->toBeFalse();
+});
+
 it('restricts fields to registered types', function() {
     $handle = $this->tableField->handle;
     $field = $this->entry->getFieldLayout()->getFieldByHandle($handle);
@@ -236,6 +301,30 @@ it('keeps saved cells and allowlists when a registered type disappears', functio
         ->and($html)->toMatch('/&quot;col1&quot;:\\{[^}]*&quot;note&quot;:&quot;Kept&quot;/');
 });
 
+it('keeps the saved options of a type that is no longer registered', function() {
+    $handle = $this->tableField->handle;
+    $options = [['label' => 'Open', 'value' => 'open', 'default' => true], ['label' => 'Closed', 'value' => 'closed']];
+    $payload = [
+        'columns' => [
+            'col0' => ['heading' => 'Status', 'type' => 'retired-status', 'options' => $options],
+            'col1' => ['heading' => 'Legacy', 'type' => 'retired-text'],
+        ],
+        'rows' => ['row0' => ['col0' => 'open', 'col1' => 'Kept']],
+    ];
+    $this->entry->setFieldValueFromRequest($handle, $payload);
+    expect(Craft::$app->getElements()->saveElement($this->entry))->toBeTrue();
+
+    $saved = ($this->savedValue)();
+    expect($saved->columns['col0']['options'])->toEqual($options)
+        ->and($saved->toStorage()['columns']['col1'])->not->toHaveKey('options');
+
+    // The editor's initial value has to match what the browser submits.
+    CpRequestContext::activate('entries');
+    $field = $this->entry->getFieldLayout()->getFieldByHandle($handle);
+    expect(html_entity_decode($field->getInputHtml($saved, $this->entry)))
+        ->toContain('"options":[{"label":"Open","value":"open","default":true},{"label":"Closed","value":"closed","default":false}]');
+});
+
 it('ignores invalid column type registrations', function() {
     $badHandle = new class() extends ColumnType {
         public static function handle(): string
@@ -270,4 +359,101 @@ it('ignores invalid column type registrations', function() {
     } finally {
         Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
     }
+});
+
+it('sends a type its own default unless the default depends on the options', function() {
+    $fixed = new class extends ColumnType {
+        public static function handle(): string
+        {
+            return 'test-fixed-default';
+        }
+
+        public static function displayName(): string
+        {
+            return 'Fixed default';
+        }
+
+        public function getInputType(): string
+        {
+            return 'custom';
+        }
+
+        public function hasOptions(): bool
+        {
+            return true;
+        }
+
+        public function getDefaultValue(array $column = []): mixed
+        {
+            return [];
+        }
+    };
+    $fromOptions = new class extends ColumnType {
+        public static function handle(): string
+        {
+            return 'test-option-default';
+        }
+
+        public static function displayName(): string
+        {
+            return 'Option default';
+        }
+
+        public function hasOptions(): bool
+        {
+            return true;
+        }
+
+        public function getDefaultValue(array $column = []): mixed
+        {
+            foreach ($column['options'] ?? [] as $option) {
+                if (!empty($option['default']) && is_numeric($option['value'])) {
+                    return $option['value'];
+                }
+            }
+
+            return 0;
+        }
+    };
+    $strict = new class extends ColumnType {
+        public static function handle(): string
+        {
+            return 'test-strict-default';
+        }
+
+        public static function displayName(): string
+        {
+            return 'Strict default';
+        }
+
+        public function hasOptions(): bool
+        {
+            return true;
+        }
+
+        public function getDefaultValue(array $column = []): mixed
+        {
+            return isset($column['options']) ? throw new InvalidArgumentException('Unknown option.') : 0;
+        }
+    };
+    $register = function(RegisterComponentTypesEvent $event) use ($fixed, $fromOptions, $strict): void {
+        array_push($event->types, $fixed::class, $fromOptions::class, $strict::class);
+    };
+    Event::on(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+    TableMaker::$plugin->getColumnTypes()->reset();
+    CpRequestContext::activate('entries');
+
+    try {
+        preg_match('/data-settings="([^"]*)"/', $this->tableField->getInputHtml(null, null), $matches);
+    } finally {
+        Event::off(TableMakerField::class, TableMakerField::EVENT_REGISTER_COLUMN_TYPES, $register);
+        TableMaker::$plugin->getColumnTypes()->reset();
+    }
+
+    $types = Json::decode(html_entity_decode($matches[1] ?? '', ENT_QUOTES))['columnTypes'] ?? [];
+
+    expect($types['test-fixed-default']['defaultValue'] ?? null)->toBe([])
+        ->and($types['test-option-default']['defaultValue'] ?? null)->toBe('')
+        ->and($types['test-strict-default']['defaultValue'] ?? null)->toBe('')
+        ->and($types['select']['defaultValue'] ?? null)->toBe('');
 });

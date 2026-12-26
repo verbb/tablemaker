@@ -4,6 +4,8 @@ namespace verbb\tablemaker\helpers;
 use verbb\tablemaker\TableMaker;
 use verbb\tablemaker\web\assets\field\TableMakerAsset;
 
+use Craft;
+
 class Plugin
 {
     // Static Methods
@@ -36,6 +38,20 @@ class Plugin
 
     public static function registerFieldAssets(): void
     {
+        // `Craft.t()` only knows the messages registered here, so send everything the field input uses.
+        $view = Craft::$app->getView();
+        $view->registerTranslations('tablemaker', array_keys(require dirname(__DIR__) . '/translations/en/tablemaker.php'));
+        $view->registerTranslations('app', [
+            'Add an option',
+            'Default',
+            'Default?',
+            'Define the available options.',
+            'Dropdown Options',
+            'Open in new tab?',
+            'Option Label',
+            'Value',
+        ]);
+
         // Register the Plugin Kit web components before the field app mounts, so custom
         // element upgrades are page-level asset work rather than per-field init work.
         self::registerAsset('field/src/js/plugin-kit-register.ts');

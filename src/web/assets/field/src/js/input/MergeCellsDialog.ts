@@ -4,6 +4,7 @@ import type {
     PkEditableTableRow,
 } from '@verbb/plugin-kit-web/components/editable-table/pk-editable-table.js';
 
+import { showDialog } from './dialogLayer.js';
 import { resolveRowColspans } from './shared.js';
 import type { ColumnDefinition } from './types.js';
 
@@ -18,6 +19,7 @@ export type RowColspans = Record<string, number>;
  */
 export class MergeCellsDialog {
     private dialog: HTMLElement | null = null;
+    private removeDialog: (() => void) | null = null;
     private table: PkEditableTable | null = null;
     private resolvePromise: ((result: RowColspans | null) => void) | null = null;
     private columns: ColumnDefinition[] = [];
@@ -88,7 +90,7 @@ export class MergeCellsDialog {
             this.close(null);
         }) as EventListener);
 
-        document.body.appendChild(dialog);
+        this.removeDialog = showDialog(dialog);
         this.dialog = dialog;
     }
 
@@ -177,8 +179,8 @@ export class MergeCellsDialog {
         this.resolvePromise = null;
 
         if (this.dialog) {
-            this.dialog.removeAttribute('open');
-            this.dialog.remove();
+            this.removeDialog?.();
+            this.removeDialog = null;
             this.dialog = null;
         }
 
