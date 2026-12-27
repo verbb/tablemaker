@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- Updated Plugin Kit to 2.6.1 and the frontend build toolchain to Vite 8.3.8.
+- Updated Plugin Kit to 2.6.2 and the frontend build toolchain to Vite 8.4.6.
 - Improved the performance of loading, saving and outputting tables with rich-text cells.
 - Number cells are now text inputs, without step buttons or arrow-key steps, and numbers can be typed with the user’s own separators or a currency symbol.
 - Custom column types now only get `$fromRequest` as `true` for values from the control panel or a GraphQL mutation, as documented, and not for plain lists set from PHP. Types that worked around this need the workaround removed.

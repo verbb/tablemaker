@@ -1,173 +1,173 @@
 {
   "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js": {
-    "file": "assets/markdown-CwhZ-czn.js",
+    "file": "assets/markdown-JDol7pq8.js",
     "name": "markdown",
     "src": "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js",
     "isDynamicEntry": true,
     "imports": [
-      "_rolldown-runtime-DK3Fl9T5.js"
+      "_rolldown-runtime-P3Pd_6ND.js"
     ]
   },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/dialog/pk-dialog.js": {
-    "file": "assets/pk-dialog-0dR3bzpG.js",
+    "file": "assets/pk-dialog-Bb256UHs.js",
     "name": "pk-dialog",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/dialog/pk-dialog.js",
     "isDynamicEntry": true,
     "imports": [
-      "_icons-k1pvx6yX-DU4GnyY0.js",
-      "_directive-C0vuPHAp.js",
-      "_animate-with-class-CjTZI0NU-DLUnyvJU.js"
+      "_icons-k1pvx6yX-BtMSiOLp.js",
+      "_directive-Bs6FmhHa.js",
+      "_animate-with-class-CjTZI0NU-wdIIVlVF.js"
     ]
   },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js": {
-    "file": "assets/pk-field-8ROLpEkz.js",
+    "file": "assets/pk-field-BfAR-0a9.js",
     "name": "pk-field",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js",
     "isDynamicEntry": true,
     "imports": [
-      "_icons-k1pvx6yX-DU4GnyY0.js",
-      "_directive-C0vuPHAp.js",
-      "_directive-helpers-DybBILXv.js",
-      "_unsafe-html-489PW3KN.js",
-      "_preload-helper-DclECHGd.js"
+      "_icons-k1pvx6yX-BtMSiOLp.js",
+      "_directive-Bs6FmhHa.js",
+      "_directive-helpers-C36uvFTj.js",
+      "_unsafe-html-DhR9szO8.js",
+      "_preload-helper-Tajvzt7p.js"
     ],
     "dynamicImports": [
       "../../../node_modules/@verbb/plugin-kit-core/dist/utils/markdown.js"
     ]
   },
   "../../../node_modules/@verbb/plugin-kit-web/dist/components/input/pk-input.js": {
-    "file": "assets/pk-input-BKWb7uBf.js",
+    "file": "assets/pk-input-BEzUNWUR.js",
     "name": "pk-input",
     "src": "../../../node_modules/@verbb/plugin-kit-web/dist/components/input/pk-input.js",
     "isDynamicEntry": true,
     "imports": [
-      "_pk-input-CQWao1Qp-Bet0Y1uh.js"
+      "_pk-input-CebOojSQ-C_FHGEDz.js"
     ]
   },
-  "_animate-with-class-CjTZI0NU-DLUnyvJU.js": {
-    "file": "assets/animate-with-class-CjTZI0NU-DLUnyvJU.js",
+  "_animate-with-class-CjTZI0NU-wdIIVlVF.js": {
+    "file": "assets/animate-with-class-CjTZI0NU-wdIIVlVF.js",
     "name": "animate-with-class-CjTZI0NU",
     "imports": [
-      "_directive-C0vuPHAp.js",
-      "_icons-k1pvx6yX-DU4GnyY0.js"
+      "_directive-Bs6FmhHa.js",
+      "_icons-k1pvx6yX-BtMSiOLp.js"
     ]
   },
-  "_dialogLayer-D9CKuy1v.js": {
-    "file": "assets/dialogLayer-D9CKuy1v.js",
+  "_dialogLayer-BLqIQejb.js": {
+    "file": "assets/dialogLayer-BLqIQejb.js",
     "name": "dialogLayer"
   },
-  "_directive-C0vuPHAp.js": {
-    "file": "assets/directive-C0vuPHAp.js",
+  "_directive-Bs6FmhHa.js": {
+    "file": "assets/directive-Bs6FmhHa.js",
     "name": "directive"
   },
-  "_directive-helpers-DybBILXv.js": {
-    "file": "assets/directive-helpers-DybBILXv.js",
+  "_directive-helpers-C36uvFTj.js": {
+    "file": "assets/directive-helpers-C36uvFTj.js",
     "name": "directive-helpers",
     "imports": [
-      "_directive-C0vuPHAp.js"
+      "_directive-Bs6FmhHa.js"
     ]
   },
-  "_icons-k1pvx6yX-DU4GnyY0.js": {
-    "file": "assets/icons-k1pvx6yX-DU4GnyY0.js",
+  "_icons-k1pvx6yX-BtMSiOLp.js": {
+    "file": "assets/icons-k1pvx6yX-BtMSiOLp.js",
     "name": "icons-k1pvx6yX",
     "imports": [
-      "_rolldown-runtime-DK3Fl9T5.js",
-      "_directive-C0vuPHAp.js"
+      "_rolldown-runtime-P3Pd_6ND.js",
+      "_directive-Bs6FmhHa.js"
     ]
   },
-  "_pk-input-CQWao1Qp-Bet0Y1uh.js": {
-    "file": "assets/pk-input-CQWao1Qp-Bet0Y1uh.js",
-    "name": "pk-input-CQWao1Qp",
+  "_pk-input-CebOojSQ-C_FHGEDz.js": {
+    "file": "assets/pk-input-CebOojSQ-C_FHGEDz.js",
+    "name": "pk-input-CebOojSQ",
     "imports": [
-      "_directive-C0vuPHAp.js",
-      "_directive-helpers-DybBILXv.js"
+      "_directive-Bs6FmhHa.js",
+      "_directive-helpers-C36uvFTj.js"
     ]
   },
-  "_preload-helper-DclECHGd.js": {
-    "file": "assets/preload-helper-DclECHGd.js",
+  "_preload-helper-Tajvzt7p.js": {
+    "file": "assets/preload-helper-Tajvzt7p.js",
     "name": "preload-helper"
   },
-  "_rolldown-runtime-DK3Fl9T5.js": {
-    "file": "assets/rolldown-runtime-DK3Fl9T5.js",
+  "_rolldown-runtime-P3Pd_6ND.js": {
+    "file": "assets/rolldown-runtime-P3Pd_6ND.js",
     "name": "rolldown-runtime"
   },
-  "_shared-DT4lOGLZ.js": {
-    "file": "assets/shared-DT4lOGLZ.js",
+  "_shared-CurdBf0s.js": {
+    "file": "assets/shared-CurdBf0s.js",
     "name": "shared"
   },
-  "_tablemakerPkComponents-8nGrQsC8.js": {
-    "file": "assets/tablemakerPkComponents-8nGrQsC8.js",
+  "_tablemakerPkComponents-CfpW5DJx.js": {
+    "file": "assets/tablemakerPkComponents-CfpW5DJx.js",
     "name": "tablemakerPkComponents",
     "imports": [
-      "_directive-C0vuPHAp.js",
-      "_pk-input-CQWao1Qp-Bet0Y1uh.js",
-      "_icons-k1pvx6yX-DU4GnyY0.js",
-      "_animate-with-class-CjTZI0NU-DLUnyvJU.js",
-      "_directive-helpers-DybBILXv.js",
-      "_unsafe-html-489PW3KN.js"
+      "_directive-Bs6FmhHa.js",
+      "_pk-input-CebOojSQ-C_FHGEDz.js",
+      "_icons-k1pvx6yX-BtMSiOLp.js",
+      "_animate-with-class-CjTZI0NU-wdIIVlVF.js",
+      "_directive-helpers-C36uvFTj.js",
+      "_unsafe-html-DhR9szO8.js"
     ]
   },
-  "_unsafe-html-489PW3KN.js": {
-    "file": "assets/unsafe-html-489PW3KN.js",
+  "_unsafe-html-DhR9szO8.js": {
+    "file": "assets/unsafe-html-DhR9szO8.js",
     "name": "unsafe-html",
     "imports": [
-      "_icons-k1pvx6yX-DU4GnyY0.js"
+      "_icons-k1pvx6yX-BtMSiOLp.js"
     ]
   },
   "field/src/js/input/ColumnsSchemaDialog.ts": {
-    "file": "assets/ColumnsSchemaDialog-mQkyEP6S.js",
+    "file": "assets/ColumnsSchemaDialog-Aoovbpa2.js",
     "name": "ColumnsSchemaDialog",
     "src": "field/src/js/input/ColumnsSchemaDialog.ts",
     "isDynamicEntry": true,
     "imports": [
-      "_dialogLayer-D9CKuy1v.js",
-      "_shared-DT4lOGLZ.js"
+      "_dialogLayer-BLqIQejb.js",
+      "_shared-CurdBf0s.js"
     ]
   },
   "field/src/js/input/MergeCellsDialog.ts": {
-    "file": "assets/MergeCellsDialog-DwlqC4zE.js",
+    "file": "assets/MergeCellsDialog-BH-Js8nS.js",
     "name": "MergeCellsDialog",
     "src": "field/src/js/input/MergeCellsDialog.ts",
     "isDynamicEntry": true,
     "imports": [
-      "_dialogLayer-D9CKuy1v.js",
-      "_shared-DT4lOGLZ.js"
+      "_dialogLayer-BLqIQejb.js",
+      "_shared-CurdBf0s.js"
     ]
   },
   "field/src/js/input/RichTextCellDialog.ts": {
-    "file": "assets/RichTextCellDialog-CN4uVicW.js",
+    "file": "assets/RichTextCellDialog-BqfAFxgY.js",
     "name": "RichTextCellDialog",
     "src": "field/src/js/input/RichTextCellDialog.ts",
     "isDynamicEntry": true,
     "imports": [
-      "_dialogLayer-D9CKuy1v.js"
+      "_dialogLayer-BLqIQejb.js"
     ]
   },
   "field/src/js/plugin-kit-register.ts": {
-    "file": "assets/pluginKit-AzodPx2_.js",
+    "file": "assets/pluginKit-BdqcZ9bC.js",
     "name": "pluginKit",
     "src": "field/src/js/plugin-kit-register.ts",
     "isEntry": true,
     "imports": [
-      "_tablemakerPkComponents-8nGrQsC8.js",
-      "_directive-C0vuPHAp.js",
-      "_animate-with-class-CjTZI0NU-DLUnyvJU.js",
-      "_icons-k1pvx6yX-DU4GnyY0.js"
+      "_tablemakerPkComponents-CfpW5DJx.js",
+      "_directive-Bs6FmhHa.js",
+      "_animate-with-class-CjTZI0NU-wdIIVlVF.js",
+      "_icons-k1pvx6yX-BtMSiOLp.js"
     ],
     "css": [
       "assets/pluginKit-825DE1v8.css"
     ]
   },
   "field/src/js/tablemaker.ts": {
-    "file": "assets/tablemaker-wmZVp4TO.js",
+    "file": "assets/tablemaker-jCUc3PU4.js",
     "name": "tablemaker",
     "src": "field/src/js/tablemaker.ts",
     "isEntry": true,
     "imports": [
-      "_tablemakerPkComponents-8nGrQsC8.js",
-      "_shared-DT4lOGLZ.js",
-      "_dialogLayer-D9CKuy1v.js",
-      "_preload-helper-DclECHGd.js"
+      "_tablemakerPkComponents-CfpW5DJx.js",
+      "_shared-CurdBf0s.js",
+      "_dialogLayer-BLqIQejb.js",
+      "_preload-helper-Tajvzt7p.js"
     ],
     "dynamicImports": [
       "../../../node_modules/@verbb/plugin-kit-web/dist/components/field/pk-field.js",
